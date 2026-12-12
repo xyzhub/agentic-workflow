@@ -898,10 +898,14 @@ shipped. APPROVE → `[x]`, `Next up: S2`.
      constants `:70–71`: `HL_DEFAULT_PCT=95` → `HL_DEFAULT_RESERVE=33000`
      (comment cites the 2026-11-09 observation, brief `:225`);
      `hl_threshold` (`:180–186`) = effective window − reserve, where the
-     window follows the AC-13 precedence (env → settings `env` key →
-     `autoCompactWindow` → `HL_DEFAULT_WINDOW`; `jq -r` on
-     `.claude/settings.json` relative to cwd; any non-numeric, or a value
-     ≤ the reserve → next source); a valid `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`
+     window follows the AC-13 precedence as amended 2026-12-12 (env →
+     per settings file, project `.claude/settings.json` then user
+     `~/.claude/settings.json`: `env` key → `.modelSettings[$model]
+     .autoCompactWindow` → `.autoCompactWindow` → `HL_DEFAULT_WINDOW`;
+     `jq -r`; any non-numeric, or a value ≤ the reserve → next source;
+     `$model` = SessionStart input `model`, saved to
+     `$HL_DIR/state/$SID.model`, none saved → skip the modelSettings step;
+     + the four AC-13 2026-12-12 hook-tests, ≈ +40 lines of read budget); a valid `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`
      still gives `window × pct / 100` (`:181–183`, unchanged); the 70 / 85
      band constants and `hl_band` (`:191–209`) are untouched; header
      comment `:28–31` updated. The other places that state the old rule

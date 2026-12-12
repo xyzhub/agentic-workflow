@@ -362,6 +362,27 @@ release (S5).
      **Amended 2026-11-12:** "pct unchanged" and "161,500" were computed on
      window × 95 %, which OB-32 disproved; the threshold arithmetic is now
      AC-28's (window − reserve) and every number here follows it.
+     **Amended 2026-12-12 (owner: native per-model autocompact).** Claude
+     Code's `/autocompact <n>` now writes the window PER MODEL in the USER
+     settings file (`~/.claude/settings.json` →
+     `.modelSettings["<model id>"].autoCompactWindow`, observed 2026-12-12 on
+     Claude Code 2.1.346); a top-level-only, project-only lookup misses it and
+     the hook falls back to `HL_DEFAULT_WINDOW` (1M), so the handoff warning
+     lands after compaction (OB-32's failure, reopened). Precedence is now:
+     (1) `CLAUDE_CODE_AUTO_COMPACT_WINDOW` env; then for each settings file in
+     order project `.claude/settings.json`, user `~/.claude/settings.json`:
+     (2) `.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW`, (3)
+     `.modelSettings[$model].autoCompactWindow`, (4) `.autoCompactWindow`;
+     (5) `HL_DEFAULT_WINDOW`. Each step keeps the validity rule (non-numeric
+     or ≤ the reserve → next source). `$model` is the session's model id:
+     the SessionStart hook input's `model` field, saved by the lib to
+     `$HL_DIR/state/$SID.model` and read back by later hooks; no saved model
+     → step (3) is skipped (never guessed). Extra hook-tests: user file
+     `modelSettings` 400000 for the saved model, no env, no project key →
+     urgent at **311,950** (400,000 − 33,000 = 367,000 × 0.85); a
+     `modelSettings` entry for a different model is ignored; a project key
+     beats the user file; the env var still beats all. The runner is
+     unaffected (it sets the env var on every child).
    - AC-14 **Compaction window via project settings, adopt-never-overwrite.**
      `commands/bootstrap.md` (after the Attribution paragraph `:114–119`) and
      `commands/sync.md` §3.7 (after the attribution bullet `:104–112`): write
@@ -1078,7 +1099,7 @@ release (S5).
 | AC-11 | J3 texts (block line, 5-block line, ledger reason, notify ladder 1/2/3) | locked decision | journeys J3 table |
 | AC-11 | `HL_FAIL_OPEN=6` (5 blocks) | derivation | `<plugin>/hooks/lib/handoff-lib.sh:79` |
 | AC-12 | managed J2 copy | locked decision | journeys J2 table; memos D3-B "Managed" |
-| AC-13 | window precedence env → settings `env` → `autoCompactWindow` → default | derivation | memos D7 "Gap found" + the Claude Code precedence it cites (env var wins over `/autocompact`, `--autocompact`, `autoCompactWindow`) |
+| AC-13 | window precedence env → (project, then user settings) `env` → `modelSettings[model].autoCompactWindow` → `autoCompactWindow` → default (amended 2026-12-12) | derivation | memos D7 "Gap found" + the Claude Code precedence it cites (env var wins over `/autocompact`, `--autocompact`, `autoCompactWindow`) |
 | AC-14 | `CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000` in project settings `env` | locked decision | brief L1 ("compaction at 200k … via project settings `env`"); memos D7-B's bands (≈ 133k / 161.5k / 190k at PCT 95) are superseded by AC-28: 116,900 / 141,950 / 167,000 |
 | AC-14 | adopt-never-overwrite | derivation | `<plugin>/commands/bootstrap.md:114–119` (attribution key precedent) |
 | AC-15 | the 15 ask sites | derivation | `grep -n AskUserQuestion <plugin>/commands/*.md` (2026-10-27): mission 46/128/178, plan 21/57, next 81, autopilot 42/73, publish 23/56/75, brainstorm 18/44, groom 68/105; setup commands excluded by purpose |
