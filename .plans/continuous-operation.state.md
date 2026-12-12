@@ -223,4 +223,4 @@ S1; OQ-10 before S1b; the rest of OQ-8 and OQ-9 before S4._
 
 - 2026-10-27 planned: trio authored from `docs/product/decisions/2026-10-27-continuous-operation-brief.md` (L1–L5 + the Source-of-truth and Docs-vs-code principles; L3 as refined: per-client subscription, NO account check, no API key) + memos D1-A/D2/D3-B/D4-C/D5-A/D6-A/D7-B as far as L1 allows + the EGM borrows + counsel; mode `phases`, Estimate 6 (owner lock; checkpoints inside sessions), build branch `feat/continuous-operation`, version 1.70.0; OQ-1..5 to the owner before S0; S1 gated on OB-32 fired (S0).
 
-Next up: S1b-fix running (session 6/8; revert ccp run to 8df2f01 + A1 split-path adv= + A2 runtime.model) → narrow ckpt-s1b re-review → S2 → S3 → S4 → S4b → S5. S1 row stays [~] until ckpt-s1b APPROVE.
+Next up: S2 (session 7/8; carry-ins: ckpt-s1b F3 exact-exit assert, F4 stale ccp text + tune.md:279) → S3 → S4 (F1) → S4b (F2 before contract freeze) → S5. Projected 11 sessions vs Estimate 8 (owner held 8 on 2026-11-13); overrun stop at 12.
