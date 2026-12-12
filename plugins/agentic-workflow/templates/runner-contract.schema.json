@@ -67,7 +67,7 @@
         "prompt": { "description": "The child turn's prompt: the unit slash command alone (it expands only when it opens the prompt).", "type": "string" },
         "append_system_prompt": { "description": "The round rules (docs are the source of truth, Docs vs code, the gh token rule, the ask note); pass as --append-system-prompt.", "type": "string" },
         "model": { "description": "runner.json model: pass as --model <model>; null = the CLI default. Always set when advisor is.", "type": ["string", "null"] },
-        "advisor": { "description": "runner.json advisor.model: pass as --advisor <advisor> beside --model; null = no advisor. A launch the CLI rejects for it (classify advisor_off rejected) is relaunched ONCE without it.", "type": ["string", "null"] },
+        "advisor": { "description": "runner.json advisor.model: pass as --advisor <advisor> beside --model; null = no advisor. A launch the CLI rejects for it (classify advisor_off rejected) is relaunched ONCE without it (no --advisor, CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1) and the relaunch is classified with --advisor-off rejected.", "type": ["string", "null"] },
         "env": {
           "description": "Variables the caller adds to the child env (it also deletes CLAUDECODE, CLAUDE_CODE_ENTRYPOINT, AGENTIC_WORKFLOW_CHILD and the two Anthropic key variables). A null value = DELETE that variable from the child env.",
           "type": "object",
@@ -96,7 +96,7 @@
         "reason": { "type": "string" },
         "tokens": { "description": "The larger of (input + output + cache_creation + cache_read in the last result event's usage) and (inputTokens + outputTokens + cacheReadInputTokens + cacheCreationInputTokens over every modelUsage entry — where the advisor's tokens appear); the tick budget when the turn reported no usage.", "type": "integer" },
         "session_id": { "type": ["string", "null"] },
-        "advisor_off": { "description": "Why the round's requested advisor was not used: rejected (the CLI refused it at launch — relaunch once without it), below-rank (the CLI kept it off for the main model); null otherwise or with no advisor.", "type": ["string", "null"], "enum": ["rejected", "below-rank", null] }
+        "advisor_off": { "description": "Why the round's requested advisor was not used: rejected (the CLI refused it at launch — relaunch once without it and classify the relaunch with --advisor-off rejected, which echoes it here), below-rank (the CLI kept it off for the main model); null otherwise or with no advisor.", "type": ["string", "null"], "enum": ["rejected", "below-rank", null] }
       }
     },
     "record": {

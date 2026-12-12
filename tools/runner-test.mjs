@@ -476,6 +476,26 @@ try {
     run(d1, ['record', '--round', String(b.round), '--from', path.join(TMP, 'adv-c.json'), '--digest', b.state_digest]);
     check('advisor off(reason): classify reports advisor_off rejected from the stderr text; record writes adv=off(rejected) last',
       cj && cj.advisor_off === 'rejected' && / adv=off\(rejected\)$/.test(lastLine(d1)), `${cl.out} | ${lastLine(d1)}`);
+    // split path end to end (A1): begin → rejected → relaunch without the
+    // advisor → classify the relaunch with --advisor-off rejected → record.
+    {
+      const d6 = mkRepo({ config: ADV });
+      const b6 = JSON.parse(run(d6, ['begin', '--json', '--pid', String(process.pid)]).out);
+      writeFileSync(b6.events_path, '');
+      const first = JSON.parse(run(d6, ['classify', '--round', String(b6.round), '--events', b6.events_path, '--exit', '1', '--stderr', errF, '--json']).out);
+      writeFileSync(b6.events_path, `${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: 's6', result: 'ok', usage: { input_tokens: 10, output_tokens: 5 } })}\n`);
+      const noErr = path.join(TMP, 'adv-none.log');
+      writeFileSync(noErr, '');
+      const bare = JSON.parse(run(d6, ['classify', '--round', String(b6.round), '--events', b6.events_path, '--exit', '0', '--stderr', noErr, '--json']).out);
+      const bad6 = run(d6, ['classify', '--round', String(b6.round), '--events', b6.events_path, '--exit', '0', '--advisor-off', 'fable', '--json']);
+      const second = run(d6, ['classify', '--round', String(b6.round), '--events', b6.events_path, '--exit', '0', '--stderr', noErr, '--advisor-off', 'rejected', '--json']);
+      const sj = shapeOk('schema: classify --advisor-off rejected validates', second.out, 'classify');
+      writeFileSync(path.join(TMP, 'adv-c6.json'), second.out);
+      const rec6 = run(d6, ['record', '--round', String(b6.round), '--from', path.join(TMP, 'adv-c6.json'), '--digest', b6.state_digest]);
+      check('advisor split path: rejected → relaunch → classify --advisor-off rejected → record writes adv=off(rejected), not adv=fable (A1)',
+        first.advisor_off === 'rejected' && bare.advisor_off === null && bad6.code === 1 && sj && sj.advisor_off === 'rejected' && rec6.code !== 30
+        && / adv=off\(rejected\)$/.test(lastLine(d6)), `${rec6.code} ${second.out} | ${lastLine(d6)}`);
+    }
     // round: the rejection relaunches ONCE without the advisor, never twice.
     const d2 = mkRepo({ config: ADV });
     const n2 = fakeCalls().length;

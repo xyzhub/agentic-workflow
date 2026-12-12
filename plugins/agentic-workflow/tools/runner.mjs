@@ -32,12 +32,14 @@
 //       CLAUDECODE, CLAUDE_CODE_ENTRYPOINT, AGENTIC_WORKFLOW_CHILD and both
 //       Anthropic key variables). Keep `state_digest` in memory: it is never
 //       written to disk.
-//   node runner.mjs classify --round <n> --events <file> [--exit <code>] [--stderr <file>] [--json]
+//   node runner.mjs classify --round <n> --events <file> [--exit <code>] [--stderr <file>] [--advisor-off rejected] [--json]
 //       Pure — no lock, no spawn: maps a finished turn to the exit contract.
 //       Prints {contract_version, round, code, outcome, reason, tokens, session_id,
 //       advisor_off}. tokens = the larger of the usage sum and the modelUsage sum
 //       (the advisor's tokens are only in modelUsage). advisor_off `rejected` →
-//       relaunch the turn once without the advisor, then classify again.
+//       relaunch the turn once without the advisor (no --advisor, env
+//       CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1), then classify the relaunch with
+//       `--advisor-off rejected` so record writes adv=off(rejected).
 //   node runner.mjs record --round <n> --from <classify.json> --digest <state_digest> [--json]
 //       The one update under the lock: re-hashes the protected set FIRST (a
 //       mismatch → no progress written, STOP, exit 30 state-tampered; on this
@@ -628,7 +630,8 @@ const modelUsageSum = (mu) => (mu && typeof mu === 'object'
   ? Object.values(mu).reduce((a, m) => a + (m && typeof m === 'object' ? MODEL_USAGE_KEYS.reduce((b, k) => b + (Number(m[k]) || 0), 0) : 0), 0)
   : null);
 
-export function classify(cwd, { round, eventsPath, exitCode = null, stderrPath = null }) {
+export function classify(cwd, { round, eventsPath, exitCode = null, stderrPath = null, advisorOff: relaunchOff = null }) {
+  if (relaunchOff != null && !ADVISOR_OFF_REASONS.includes(relaunchOff)) throw new UsageError(`--advisor-off must be one of ${ADVISOR_OFF_REASONS.join(', ')}`);
   const sd = stateDir(cwd);
   const cfg = readConfig(cwd);
   const n = Number(round);
@@ -646,8 +649,10 @@ export function classify(cwd, { round, eventsPath, exitCode = null, stderrPath =
   const used = u1 == null && u2 == null ? null : Math.max(u1 || 0, u2 || 0);
   const tokens = used == null ? cfg.budgets.tick_tokens : used;
   const sessionId = (r && r.session_id) || (s.init && s.init.session_id) || null;
-  // A rejected advisor (probe (ii)) — the split-path supervisor relaunches once itself.
-  const advisorOff = b.advisor ? advisorOffOf(exitCode == null ? (r ? 0 : 1) : exitCode, stderr, !!r) : null;
+  // A rejected advisor (probe (ii)) — the split-path supervisor relaunches once
+  // itself and classifies the relaunch with --advisor-off rejected, so the
+  // round records adv=off(rejected), never the advisor it did not run with.
+  const advisorOff = b.advisor ? (relaunchOff || advisorOffOf(exitCode == null ? (r ? 0 : 1) : exitCode, stderr, !!r)) : null;
   const out = (code, outcome, reason) => ({ contract_version: CONTRACT_VERSION, round: n, code, outcome, reason, tokens, session_id: sessionId, advisor_off: advisorOff });
   const resultText = r && typeof r.result === 'string' ? r.result : '';
   // The one place classify reads subtype: 75 only when the turn did not succeed.
@@ -916,8 +921,8 @@ export async function main(argv = process.argv.slice(2)) {
       return 0;
     }
     case 'classify': {
-      if (!o.round || !o.events) throw new UsageError('usage: classify --round <n> --events <file> [--exit <code>] [--stderr <file>] [--json]');
-      const c = classify(cwd, { round: o.round, eventsPath: path.resolve(cwd, o.events), exitCode: o.exit != null ? Number(o.exit) : null, stderrPath: o.stderr ? path.resolve(cwd, o.stderr) : null });
+      if (!o.round || !o.events) throw new UsageError('usage: classify --round <n> --events <file> [--exit <code>] [--stderr <file>] [--advisor-off rejected] [--json]');
+      const c = classify(cwd, { round: o.round, eventsPath: path.resolve(cwd, o.events), exitCode: o.exit != null ? Number(o.exit) : null, stderrPath: o.stderr ? path.resolve(cwd, o.stderr) : null, advisorOff: o.advisorOff || null });
       emit(o, c, `classify: round #${c.round} ${c.code} ${c.outcome} tokens=${c.tokens}`);
       return 0;
     }
