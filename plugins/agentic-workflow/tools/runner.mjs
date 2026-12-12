@@ -36,8 +36,8 @@
 //       mismatch → no progress written, STOP, exit 30 state-tampered; on this
 //       split path the UTC day is also forfeited), then the `round:` line,
 //       daily.json, backoff.json; releases the lock; exits the round's code.
-//       A retry of the identical record prints `already recorded: <line>`,
-//       writes nothing and exits 0 (the JSON keeps the original code).
+//       A missing lock or one that is not this round's is state-tampered too,
+//       so a repeated record (the lock already released) ends 30 + STOP.
 //   node runner.mjs wait [--max <s>]      block, zero model turns, until the next
 //                                         round is due (0) or STOP appears (40)
 //   node runner.mjs stop [--reason <r>]   write STOP (reason + UTC)
@@ -653,18 +653,14 @@ export const CLASSIFY_TABLE = { 0: 'done', 1: 'crashed', 20: 'gate-pending', 21:
 // (lock.lost.<n>), and a forged in-round `record`. `round` restores the held
 // bytes. The split path trusts nothing on disk: it names what changed, and
 // forfeits the UTC day (today's total raised to the cap) because the counters
-// can no longer be trusted. The only quiet answer is a retry of the SAME
-// record: rounds/<n>.recorded carries sha256(digest | classify result |
-// post-record state | result); it matches only for the identical classify
-// result over the untouched post-record state → "already recorded", exit 0,
-// nothing written (a forger cannot know the supervisor's classify result).
+// can no longer be trusted. There is no quiet answer: a lock that is missing
+// or not this round's at record is state-tampered even when the digest
+// matches, so a repeated record (lock released) also stops the runner.
 // The lock refuses a second begin and every owner-side writer (roundHeld).
 // The AGENTIC_WORKFLOW_UNATTENDED refusal is defence in depth only: a child
 // can unset it. The sha256 is unkeyed: a same-user round that rewrites this
 // file, gate.mjs, gate-guard.sh or hooks.json, or schedules cron/launchd, is
 // outside the check (the OQ-8 stated limit).
-const canon = (o) => JSON.stringify(Object.keys(o).sort().reduce((a, k) => { a[k] = o[k]; return a; }, {}));
-const recordMac = (digest, classified, post, result) => createHash('sha256').update(`${digest}|${canon(classified)}|${post}|${canon(result)}`).digest('hex');
 
 export function record(cwd, { round, classified, digest, held = null, inProcess = false, now = Date.now() }) {
   refuseUnattended('record');
@@ -677,26 +673,23 @@ export function record(cwd, { round, classified, digest, held = null, inProcess 
   if (CLASSIFY_TABLE[classified.code] !== classified.outcome) throw new UsageError(`the classify result's code ${classified.code} does not match outcome ${classified.outcome}`);
   const sd = stateDir(cwd);
   const cfg = readConfig(cwd);
-  const markP = path.join(sd, 'rounds', `${n}.recorded`);
   // Re-hash FIRST — before every early exit and before any write.
   const snap = snapshotProtected(cwd, sd, n);
-  if (snap.digest !== digest) {
-    // A retry of the identical record over the untouched post-record state.
-    const mark = readJson(markP, null);
-    if (!inProcess && mark && mark.result && mark.mac === recordMac(digest, classified, snapshotProtected(cwd, sd).digest, mark.result)) {
-      return { ...mark.result, line: `already recorded: ${mark.result.line}` };
-    }
+  // Split path: a lock that is gone or not this round's is tampering even
+  // when a self-computed digest matches (PJ-B3).
+  const lk = readLock(sd);
+  const lockBad = !inProcess && (!lk || lk.round !== n);
+  if (snap.digest !== digest || lockBad) {
     let changed;
     let forfeit = false;
     if (held) {
       changed = held.filter((h, i) => !(h.buf ? snap.held[i].buf && h.buf.equals(snap.held[i].buf) : !snap.held[i].buf)).map((h) => h.name);
       for (const h of held) { if (h.buf) writeFileSync(h.file, h.buf); else rmSync(h.file, { force: true }); }
-      rmSync(markP, { force: true });
     } else {
       const b0 = readJson(path.join(sd, 'rounds', `${n}.begin.json`), {}) || {};
       const now2 = hintsOf(snap.held);
       changed = (b0.hints || []).filter((h, i) => now2[i] && (h.size !== now2[i].size || h.mtime_ms !== now2[i].mtime_ms)).map((h) => h.name);
-      if (!existsSync(path.join(sd, 'lock'))) changed.push('lock');
+      if (!lk || lk.round !== n) changed.push('lock');
       if (existsSync(path.join(sd, `lock.lost.${n}`))) changed.push(`lock.lost.${n}`);
       const l = readLock(sd);
       if (l && l.round === n) rmSync(path.join(sd, 'lock'), { force: true });
@@ -716,8 +709,6 @@ export function record(cwd, { round, classified, digest, held = null, inProcess 
     releaseLock(sd, n);
     return { contract_version: CONTRACT_VERSION, round: n, code: 30, outcome: 'state-tampered', line: `stop: 30 state-tampered ${what}`, today_tokens: dailyTotal({ daily: readJson(path.join(sd, 'daily.json'), {}) }, now), stop: `state-tampered ${what}` };
   }
-  const l = readLock(sd);
-  if (!inProcess && (!l || l.round !== n)) throw new UsageError(`round ${n} does not hold the lock`);
   const b = readJson(path.join(sd, 'rounds', `${n}.begin.json`), null);
   if (!b) throw new UsageError(`no rounds/${n}.begin.json`);
   const after = b.ledger ? ledgerProbe(cwd, b.ledger.path) : null;
@@ -741,7 +732,6 @@ export function record(cwd, { round, classified, digest, held = null, inProcess 
   }
   releaseLock(sd, n);
   const result = { contract_version: CONTRACT_VERSION, round: n, code: stop ? 30 : classified.code, outcome: classified.outcome, line, today_tokens: c.today, stop };
-  write0600(markP, `${JSON.stringify({ result, mac: recordMac(digest, classified, snapshotProtected(cwd, sd).digest, result) })}\n`);
   return result;
 }
 
@@ -873,7 +863,7 @@ export async function main(argv = process.argv.slice(2)) {
       const classified = readJson(path.resolve(cwd, o.from), null);
       const r = record(cwd, { round: o.round, classified, digest: o.digest || null });
       emit(o, r, r.line);
-      return r.line.startsWith('already recorded: ') ? 0 : r.code;
+      return r.code;
     }
     case 'round': { const r = await roundOnce(cwd, cfg, { unit: o.unit || null, auth: o.auth || null }); say(r.line); return r.code; }
     case 'wait': { const w = await wait(cwd, cfg, { maxS: o.max ? Number(o.max) : Infinity }); say(w.line); return w.code; }

@@ -20,6 +20,7 @@ import {
   chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -581,21 +582,48 @@ try {
     check('split path: a planted rounds/<n>.record.json is ignored; the tamper leaves today ≥ the cap', r.code === 30 && total >= 5000000 && /not trustworthy/.test(read(path.join(SD(d), 'alerts.log')) || ''), `${r.code} ${r.out} total=${total}`);
   }
   {
-    // N3: a supervisor retrying the identical record gets "already recorded".
+    // ckpt-s1 S3: no retry mark — a retried record is state-tampered.
     const d = mkRepo();
     const b = JSON.parse(run(d, ['begin', '--json', '--pid', String(process.pid)]).out);
     writeFileSync(b.events_path, `${JSON.stringify({ type: 'result', subtype: 'success', usage: { input_tokens: 5 } })}\n`);
     writeFileSync(path.join(TMP, 'n3.json'), run(d, ['classify', '--round', String(b.round), '--events', b.events_path, '--json']).out);
     const r1 = run(d, ['record', '--round', String(b.round), '--from', path.join(TMP, 'n3.json'), '--digest', b.state_digest, '--json']);
-    const s1 = [roundsLog(d), read(path.join(SD(d), 'daily.json')), read(path.join(SD(d), 'backoff.json'))].join('|');
     const r2 = run(d, ['record', '--round', String(b.round), '--from', path.join(TMP, 'n3.json'), '--digest', b.state_digest, '--json']);
-    const s2 = [roundsLog(d), read(path.join(SD(d), 'daily.json')), read(path.join(SD(d), 'backoff.json'))].join('|');
     const j2 = shapeOk('schema: a retried record --json still validates', r2.out, 'record');
-    check('retried record: plain "already recorded", exit 0, nothing written, the genuine record kept, no STOP',
-      r1.code === 22 && r2.code === 0 && j2 && /^already recorded: round: /.test(j2.line) && j2.code === 22 && s1 === s2 && !existsSync(path.join(SD(d), 'STOP')), `${r1.code} ${r2.code} ${r2.out}`);
-    writeFileSync(path.join(TMP, 'n3b.json'), JSON.stringify({ ...JSON.parse(read(path.join(TMP, 'n3.json'))), tokens: 1 }));
-    const r3 = run(d, ['record', '--round', String(b.round), '--from', path.join(TMP, 'n3b.json'), '--digest', b.state_digest]);
-    check('retried record with a different classify result is not a retry → 30 state-tampered', r3.code === 30, `${r3.code} ${r3.out}`);
+    check('a retried record → 30 + STOP, the day forfeited (no quiet answer)',
+      r1.code === 22 && r2.code === 30 && j2 && j2.outcome === 'state-tampered' && /state-tampered/.test(read(path.join(SD(d), 'STOP')) || '')
+      && R.dailyTotal({ daily: JSON.parse(read(path.join(SD(d), 'daily.json'))) }) >= 5000000, `${r1.code} ${r2.code} ${r2.out}`);
+  }
+  {
+    // ckpt-s1 S3: a planted rounds/<n>.recorded mark is ignored.
+    const d = mkRepo();
+    const b = JSON.parse(run(d, ['begin', '--json', '--pid', String(process.pid)]).out);
+    writeFileSync(b.events_path, `${JSON.stringify({ type: 'result', subtype: 'success', usage: { input_tokens: 5 } })}\n`);
+    writeFileSync(path.join(TMP, 'pm.json'), run(d, ['classify', '--round', String(b.round), '--events', b.events_path, '--json']).out);
+    writeFileSync(path.join(SD(d), 'daily.json'), '{}');
+    // The mark carries the MAC the deleted N3 path accepted (sha256 of digest |
+    // sorted classify | post-tamper state | sorted result), so only its removal passes.
+    const canon = (o) => JSON.stringify(Object.keys(o).sort().reduce((x, k) => { x[k] = o[k]; return x; }, {}));
+    const forgedResult = { contract_version: 1, round: b.round, code: 0, outcome: 'done', line: 'round: forged', today_tokens: 0, stop: null };
+    const cls = JSON.parse(read(path.join(TMP, 'pm.json')));
+    const mac = createHash('sha256').update(`${b.state_digest}|${canon(cls)}|${R.snapshotProtected(d, SD(d)).digest}|${canon(forgedResult)}`).digest('hex');
+    writeFileSync(path.join(SD(d), `rounds/${b.round}.recorded`), JSON.stringify({ result: forgedResult, mac }));
+    const r = run(d, ['record', '--round', String(b.round), '--from', path.join(TMP, 'pm.json'), '--digest', b.state_digest]);
+    check('tamper + a planted rounds/<n>.recorded mark → 30 + STOP (the mark is ignored)',
+      r.code === 30 && !/round: forged/.test(r.out) && existsSync(path.join(SD(d), 'STOP')), `${r.code} ${r.out}`);
+  }
+  {
+    // PJ-B3: digest intact (self-computed after the lock is removed) + no lock → 30 + STOP.
+    const d = mkRepo();
+    const b = JSON.parse(run(d, ['begin', '--json', '--pid', String(process.pid)]).out);
+    writeFileSync(b.events_path, `${JSON.stringify({ type: 'result', subtype: 'success', usage: { input_tokens: 5 } })}\n`);
+    writeFileSync(path.join(TMP, 'nl.json'), run(d, ['classify', '--round', String(b.round), '--events', b.events_path, '--json']).out);
+    rmSync(path.join(SD(d), 'lock'));
+    const self = R.snapshotProtected(d, SD(d), b.round).digest;
+    const r = run(d, ['record', '--round', String(b.round), '--from', path.join(TMP, 'nl.json'), '--digest', self]);
+    check('record with the digest intact but the lock removed → 30 state-tampered lock + STOP, the day forfeited',
+      r.code === 30 && /state-tampered lock/.test(r.out) && existsSync(path.join(SD(d), 'STOP'))
+      && R.dailyTotal({ daily: JSON.parse(read(path.join(SD(d), 'daily.json'))) }) >= 5000000, `${r.code} ${r.out} ${r.err}`);
   }
   {
     // B2: classify's budget-stop is sticky.
