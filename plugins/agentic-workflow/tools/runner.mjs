@@ -13,7 +13,9 @@
 //   node runner.mjs round [--unit "<prompt>"]
 //       begin → spawn one `claude -p` child (its own process group) → classify →
 //       record. Refuses `auth: external` (exit 1): the runner's own child always
-//       uses the container's login.
+//       uses the container's login. With runner.json `advisor.model` set the
+//       child gets `--model <model> --advisor <advisor.model>`; a launch the CLI
+//       rejects for its advisor is relaunched ONCE without it (`adv=off(rejected)`).
 //   The same round, split for a supervisor that runs the turn itself
 //   (shapes: templates/runner-contract.schema.json, contract_version 1):
 //   node runner.mjs begin [--json] [--unit "<prompt>"] [--holder <id> --lease <s>] [--pid <n>] [--auth …]
@@ -22,15 +24,20 @@
 //       lease has passed), allots the round number, snapshots the ledger's
 //       `Next up:` / `Sessions used:` and the open-gate count into
 //       rounds/<n>.begin.json, and prints {contract_version, round, unit,
-//       prompt, append_system_prompt, env, events_path, state_digest}: run the
-//       turn as `claude -p --append-system-prompt <append_system_prompt> <prompt>`
-//       (the prompt is the slash command alone). `env` = the variables the
-//       caller adds to the child env (it also deletes CLAUDECODE,
-//       CLAUDE_CODE_ENTRYPOINT, AGENTIC_WORKFLOW_CHILD and both Anthropic key
-//       variables). Keep `state_digest` in memory: it is never written to disk.
+//       prompt, append_system_prompt, model, advisor, env, events_path,
+//       state_digest}: run the turn as `claude -p [--model <model>] [--advisor
+//       <advisor>] --append-system-prompt <append_system_prompt> <prompt>` (the
+//       prompt is the slash command alone). `env` = the variables the caller
+//       adds to the child env (a null value: delete it; it also deletes
+//       CLAUDECODE, CLAUDE_CODE_ENTRYPOINT, AGENTIC_WORKFLOW_CHILD and both
+//       Anthropic key variables). Keep `state_digest` in memory: it is never
+//       written to disk.
 //   node runner.mjs classify --round <n> --events <file> [--exit <code>] [--stderr <file>] [--json]
 //       Pure — no lock, no spawn: maps a finished turn to the exit contract.
-//       Prints {contract_version, round, code, outcome, reason, tokens, session_id}.
+//       Prints {contract_version, round, code, outcome, reason, tokens, session_id,
+//       advisor_off}. tokens = the larger of the usage sum and the modelUsage sum
+//       (the advisor's tokens are only in modelUsage). advisor_off `rejected` →
+//       relaunch the turn once without the advisor, then classify again.
 //   node runner.mjs record --round <n> --from <classify.json> --digest <state_digest> [--json]
 //       The one update under the lock: re-hashes the protected set FIRST (a
 //       mismatch → no progress written, STOP, exit 30 state-tampered; on this
@@ -76,7 +83,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { redact } from './redact.mjs';
-import { FORBIDDEN, parseStream } from './run-claude.mjs';
+import { FORBIDDEN, parseStream, advisorOffOf, ADVISOR_CAP_DEFAULT } from './run-claude.mjs';
 import { HEADLESS_ASK_NOTE } from './ask.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
@@ -88,6 +95,7 @@ export const OUTCOMES = ['done', 'budget-stop', 'overrun-stop', 'gate-pending', 
   'repo-conflict', 'channel-down', 'crashed', 'killed', 'idle', 'no-progress', 'daily-cap', 'creds-missing', 'state-tampered'];
 export const AUTH_RE = /401|Login expired|not logged in|please run \/login|invalid api key|authentication/i;
 const MODES = new Set(['auto', 'acceptEdits', 'default', 'plan', 'dontAsk']);
+const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 // The protected set (AC-42). S4 / S4b append { root: 'state', rel: 'answers.jsonl' } etc.
 export const PROTECTED = [
   { root: 'project', rel: '.claude/runner.json' },
@@ -159,11 +167,21 @@ export function readConfig(cwd) {
     budgets: { ...t.budgets, ...(own.budgets || {}) },
     idle: { ...t.idle, ...(own.idle || {}) },
     approver: { ...t.approver, ...(own.approver || {}) },
+    advisor: { ...t.advisor, ...(own.advisor || {}) },
   };
   delete cfg.$comment;
   if (!own.project) cfg.project = path.basename(top.status === 0 ? top.stdout.trim() : path.resolve(cwd));
   if (!['login', 'external'].includes(cfg.auth)) throw new UsageError(`runner.json auth must be login or external, got ${cfg.auth}`);
   if (cfg.permission_mode && !MODES.has(cfg.permission_mode)) throw new UsageError(`runner.json permission_mode ${cfg.permission_mode} is not allowed`);
+  // The advisor (AC-33): off by default; on, it needs the explicit main model
+  // its pairing is checked against (owner 2026-11-12).
+  if (own.advisor != null && (typeof own.advisor !== 'object' || Array.isArray(own.advisor))) throw new UsageError('runner.json advisor must be an object { model, max_context_tokens }');
+  const am = cfg.advisor.model;
+  if (am != null && (typeof am !== 'string' || !MODEL_RE.test(am))) throw new UsageError('runner.json advisor.model must be a model id or null');
+  if (cfg.model != null && (typeof cfg.model !== 'string' || !MODEL_RE.test(cfg.model))) throw new UsageError('runner.json model must be a model id');
+  if (am && !cfg.model) throw new UsageError('runner.json advisor.model needs runner.json model (the main model the advisor pairing is checked against)');
+  const mc = cfg.advisor.max_context_tokens;
+  if (!Number.isInteger(mc) || mc <= 0) cfg.advisor.max_context_tokens = ADVISOR_CAP_DEFAULT;
   return cfg;
 }
 
@@ -380,24 +398,30 @@ function loginPresent(cwd, cfg) {
 }
 
 // ── the child ──────────────────────────────────────────────────────────────
-export function childEnvAdditions(cfg) {
-  return { AGENTIC_WORKFLOW_UNATTENDED: '1', CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(cfg.compact_window) };
+// CLAUDE_CODE_DISABLE_ADVISOR_TOOL: '1' when the round has no advisor (a user
+// advisorModel cannot attach one, probe (v-a)); null = DELETE it from the child
+// env when it has one (the variable makes --advisor inert, probe (v-c)).
+export function childEnvAdditions(cfg, advisor = (cfg.advisor && cfg.advisor.model) || null) {
+  return { AGENTIC_WORKFLOW_UNATTENDED: '1', CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(cfg.compact_window), CLAUDE_CODE_DISABLE_ADVISOR_TOOL: advisor ? null : '1' };
 }
 // A copy of the parent env, never a mutation of process.env.
-export function childEnv(parent, cfg) {
+export function childEnv(parent, cfg, advisor = (cfg.advisor && cfg.advisor.model) || null) {
   const env = { ...parent };
   delete env.CLAUDECODE;
   delete env.CLAUDE_CODE_ENTRYPOINT;
   delete env.ANTHROPIC_API_KEY;
   delete env.ANTHROPIC_AUTH_TOKEN;
   delete env.AGENTIC_WORKFLOW_CHILD;
-  Object.assign(env, childEnvAdditions(cfg));
+  for (const [k, v] of Object.entries(childEnvAdditions(cfg, advisor))) { if (v === null) delete env[k]; else env[k] = v; }
   if ('AGENTIC_WORKFLOW_CHILD' in env) throw new Error('child env carries AGENTIC_WORKFLOW_CHILD');
   return env;
 }
-export function childArgv(prompt, cfg, note = null) {
+export function childArgv(prompt, cfg, note = null, advisor = null) {
   const a = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', cfg.permission_mode || 'acceptEdits',
     '--permission-prompts', 'none', '--max-turns', String(cfg.max_turns || 150)];
+  if (advisor && !cfg.model) throw new Error('refusing child argv: --advisor without an explicit --model');
+  if (cfg.model) a.push('--model', cfg.model);
+  if (advisor) a.push('--advisor', advisor);
   if (cfg.budgets && cfg.budgets.round_usd != null) a.push('--max-budget-usd', String(cfg.budgets.round_usd));
   if (note) a.push('--append-system-prompt', note);
   a.push(prompt);
@@ -413,7 +437,10 @@ export const GH_RULE = 'Run `gh` as `GH_TOKEN="$(git identity token)" gh …` wh
 // the prompt — probe 2026-11-13: after a preamble the model had to reach it
 // through the Skill tool); the rules travel as --append-system-prompt, the
 // headless.mjs claudeArgs shape.
-export function roundNote(cfg, { handoff = handoffPath(process.cwd()) } = {}) {
+// ask: 'page' appends HEADLESS_ASK_NOTE (ccp run's answer page) — today the
+// only value and the default; S4 adds 'gate'.
+export function roundNote(cfg, { handoff = handoffPath(process.cwd()), ask = 'page' } = {}) {
+  if (ask !== 'page') throw new UsageError(`ask must be 'page', got ${ask}`);
   return [SOURCES_RULE(handoff), GH_RULE, HEADLESS_ASK_NOTE].join('\n\n');
 }
 export function roundPrompt(unit) {
@@ -427,8 +454,12 @@ const unitTag = (unit) => {
 };
 const nextText = (s) => String(s || '').replace(/^Next up:[ \t]*/, '').replace(/[\r\n]+/g, ' ').replace(/"/g, "'").trim().slice(0, 160) || 'unchanged';
 
+// adv= is the LAST field: <model> (requested and launched), off, or
+// off(<reason>) when a requested advisor was not used.
+export const ADVISOR_OFF_REASONS = ['rejected', 'below-rank'];
+export const advField = (advisor, off) => (advisor ? (off ? `off(${off})` : advisor) : 'off');
 export function roundLine(f) {
-  return `round: ${f.project} #${f.round} ${utcMin(f.start_ms)} ${f.outcome} unit=${unitTag(f.unit)} tokens=${f.tokens}/${f.tick_budget} next="${nextText(f.next)}" ledger=${f.ledger || 'none'} v=${f.version}`;
+  return `round: ${f.project} #${f.round} ${utcMin(f.start_ms)} ${f.outcome} unit=${unitTag(f.unit)} tokens=${f.tokens}/${f.tick_budget} next="${nextText(f.next)}" ledger=${f.ledger || 'none'} v=${f.version} adv=${f.adv || 'off'}`;
 }
 
 // ── preflight + unit pick ──────────────────────────────────────────────────
@@ -539,7 +570,7 @@ function reclaimStale(cwd, sd, cfg, now) {
     const b = readJson(path.join(sd, 'rounds', `${l.round}.begin.json`), null);
     const tokens = cfg.budgets.tick_tokens;
     commitCounters(cwd, sd, cfg, {
-      line: roundLine({ project: cfg.project, round: l.round, start_ms: b ? b.start_ms : now, outcome: 'crashed', unit: b ? b.unit : '', tokens, tick_budget: tokens, next: 'redo the lost round from the last commit', ledger: b && b.ledger ? b.ledger.path : null, version: `${pluginVersion()}/${b ? b.cli_version : '?'}` }),
+      line: roundLine({ project: cfg.project, round: l.round, start_ms: b ? b.start_ms : now, outcome: 'crashed', unit: b ? b.unit : '', tokens, tick_budget: tokens, next: 'redo the lost round from the last commit', ledger: b && b.ledger ? b.ledger.path : null, version: `${pluginVersion()}/${b ? b.cli_version : '?'}`, adv: advField(b ? b.advisor : null, null) }),
       tokens, code: 1, now,
     });
     renameSync(path.join(sd, 'lock'), path.join(sd, `lock.lost.${l.round}`));
@@ -547,7 +578,7 @@ function reclaimStale(cwd, sd, cfg, now) {
   } finally { closeSync(fd); rmSync(mutex, { force: true }); }
 }
 
-export async function begin(cwd, cfg, { holder = null, lease = null, pid = process.ppid, unit = null, auth = null, now = Date.now() } = {}) {
+export async function begin(cwd, cfg, { holder = null, lease = null, pid = process.ppid, unit = null, auth = null, ask = 'page', now = Date.now() } = {}) {
   refuseUnattended('begin');
   if ((holder == null) !== (lease == null)) throw new UsageError('--holder and --lease go together (a holder lock must expire)');
   const leaseS = lease == null ? null : Number(lease);
@@ -575,18 +606,27 @@ export async function begin(cwd, cfg, { holder = null, lease = null, pid = proce
   const cv = spawnSync(bin(), ['--version'], { encoding: 'utf8', timeout: 15000, env: childEnv(process.env, cfg) });
   const cliVersion = cv.status === 0 ? (cv.stdout.trim().split(/\s+/)[0] || '?') : '?';
   const pre = snapshotProtected(cwd, sd);
-  const rec = { round: n, unit: u, start_ms: now, ledger, gates: openGates(cwd), cli_version: cliVersion, handoff: handoffPath(cwd), hints: hintsOf(pre.held) };
+  const advisor = (cfg.advisor && cfg.advisor.model) || null;
+  const rec = { round: n, unit: u, start_ms: now, ledger, gates: openGates(cwd), cli_version: cliVersion, handoff: handoffPath(cwd), advisor, hints: hintsOf(pre.held) };
   write0600(path.join(sd, 'rounds', `${n}.begin.json`), `${JSON.stringify(rec, null, 2)}\n`);
   const snap = snapshotProtected(cwd, sd, n); // begin.json + lock included; the digest stays in memory
   const out = {
-    contract_version: CONTRACT_VERSION, round: n, unit: u, prompt: roundPrompt(u), append_system_prompt: roundNote(cfg, { handoff: rec.handoff }),
-    env: childEnvAdditions(cfg), events_path: path.join(sd, 'rounds', `${n}.events.jsonl`), state_digest: snap.digest,
+    contract_version: CONTRACT_VERSION, round: n, unit: u, prompt: roundPrompt(u), append_system_prompt: roundNote(cfg, { handoff: rec.handoff, ask }),
+    model: cfg.model || null, advisor,
+    env: childEnvAdditions(cfg, advisor), events_path: path.join(sd, 'rounds', `${n}.events.jsonl`), state_digest: snap.digest,
   };
   return { out, held: snap.held };
 }
 
 const mtimeAfter = (p, ms) => { try { return statSync(p).mtimeMs > ms; } catch { return false; } };
 const usageSum = (u) => (u ? ['input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'].reduce((a, k) => a + (Number(u[k]) || 0), 0) : null);
+// Probe (iv): the advisor's tokens appear only in modelUsage, under its own
+// model key, with these four camelCase fields; usage holds the main model's
+// last request only. Charged: the larger of the two sums.
+const MODEL_USAGE_KEYS = ['inputTokens', 'outputTokens', 'cacheReadInputTokens', 'cacheCreationInputTokens'];
+const modelUsageSum = (mu) => (mu && typeof mu === 'object'
+  ? Object.values(mu).reduce((a, m) => a + (m && typeof m === 'object' ? MODEL_USAGE_KEYS.reduce((b, k) => b + (Number(m[k]) || 0), 0) : 0), 0)
+  : null);
 
 export function classify(cwd, { round, eventsPath, exitCode = null, stderrPath = null }) {
   const sd = stateDir(cwd);
@@ -601,10 +641,14 @@ export function classify(cwd, { round, eventsPath, exitCode = null, stderrPath =
   try { if (errP !== eventsPath) stderr = readFileSync(errP, 'utf8'); } catch { /* none */ }
   const s = parseStream(text);
   const r = s.result;
-  const used = usageSum(r && r.usage);
+  const u1 = usageSum(r && r.usage);
+  const u2 = modelUsageSum(r && r.modelUsage);
+  const used = u1 == null && u2 == null ? null : Math.max(u1 || 0, u2 || 0);
   const tokens = used == null ? cfg.budgets.tick_tokens : used;
   const sessionId = (r && r.session_id) || (s.init && s.init.session_id) || null;
-  const out = (code, outcome, reason) => ({ contract_version: CONTRACT_VERSION, round: n, code, outcome, reason, tokens, session_id: sessionId });
+  // A rejected advisor (probe (ii)) — the split-path supervisor relaunches once itself.
+  const advisorOff = b.advisor ? advisorOffOf(exitCode == null ? (r ? 0 : 1) : exitCode, stderr) : null;
+  const out = (code, outcome, reason) => ({ contract_version: CONTRACT_VERSION, round: n, code, outcome, reason, tokens, session_id: sessionId, advisor_off: advisorOff });
   const resultText = r && typeof r.result === 'string' ? r.result : '';
   // The one place classify reads subtype: 75 only when the turn did not succeed.
   if ((!r || r.subtype !== 'success') && AUTH_RE.test(`${stderr}\n${resultText}`)) return out(75, 'auth-expired', 'the child could not authenticate — run `claude /login`');
@@ -671,6 +715,7 @@ export function record(cwd, { round, classified, digest, held = null, inProcess 
   if (!Number.isInteger(classified.code)) throw new UsageError('the classify result needs code as an integer');
   if (!Number.isInteger(classified.tokens) || classified.tokens < 0) throw new UsageError('the classify result needs tokens as a non-negative integer');
   if (CLASSIFY_TABLE[classified.code] !== classified.outcome) throw new UsageError(`the classify result's code ${classified.code} does not match outcome ${classified.outcome}`);
+  if (classified.advisor_off != null && !ADVISOR_OFF_REASONS.includes(classified.advisor_off)) throw new UsageError(`the classify result's advisor_off must be one of ${ADVISOR_OFF_REASONS.join(', ')} or null`);
   const sd = stateDir(cwd);
   const cfg = readConfig(cwd);
   // Re-hash FIRST — before every early exit and before any write.
@@ -717,6 +762,7 @@ export function record(cwd, { round, classified, digest, held = null, inProcess 
     project: cfg.project, round: n, start_ms: b.start_ms, outcome: classified.outcome, unit: b.unit,
     tokens: classified.tokens, tick_budget: tick, next: after ? after.next_up : classified.reason,
     ledger: b.ledger ? b.ledger.path : null, version: `${pluginVersion()}/${b.cli_version}`,
+    adv: advField(b.advisor || null, classified.advisor_off || null),
   }));
   const c = commitCounters(cwd, sd, cfg, { line, tokens: classified.tokens, code: classified.code, now });
   let stop;
@@ -738,30 +784,45 @@ export function record(cwd, { round, classified, digest, held = null, inProcess 
 // ── round = begin → spawn → classify → record ──────────────────────────────
 export async function roundOnce(cwd, cfg, deps = {}) {
   if ((deps.auth || cfg.auth) === 'external') throw new UsageError('round refuses auth: external — the runner\'s own child uses the container login; drive begin/classify/record instead');
-  const b = await begin(cwd, cfg, { unit: deps.unit || null, pid: process.pid, now: (deps.now || Date.now)() });
+  const b = await begin(cwd, cfg, { unit: deps.unit || null, ask: deps.ask || 'page', pid: process.pid, now: (deps.now || Date.now)() });
   if (b.stop) return { code: b.stop.code, line: b.stop.line };
   const { out, held } = b;
   const errPath = out.events_path.replace(/\.events\.jsonl$/, '.stderr.log');
-  const ev = openSync(out.events_path, 'w', 0o600);
-  const er = openSync(errPath, 'w', 0o600);
-  chmodSync(out.events_path, 0o600); chmodSync(errPath, 0o600);
   let exitCode;
   let child;
+  let advisor = out.advisor;
+  let advisorOff = null;
   // A signal to the runner ends the child's group too (SIGKILL to the runner
   // cannot be caught: the orphan is then outside the lock — the stale-lock
   // reclaim logs the round crashed).
   const onSig = (sig) => { if (child && child.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } } process.exit(sig === 'SIGINT' ? 130 : 143); };
   process.once('SIGINT', onSig); process.once('SIGTERM', onSig);
+  const launch = async () => {
+    const ev = openSync(out.events_path, 'w', 0o600);
+    const er = openSync(errPath, 'w', 0o600);
+    chmodSync(out.events_path, 0o600); chmodSync(errPath, 0o600);
+    try {
+      child = spawn(bin(), childArgv(out.prompt, cfg, out.append_system_prompt, advisor), { cwd, env: childEnv(process.env, cfg, advisor), detached: true, stdio: ['ignore', ev, er] });
+      exitCode = await new Promise((res) => {
+        child.on('error', () => res(127));
+        child.on('close', (code, sig) => res(sig ? 128 : code ?? 1));
+      });
+    } finally { closeSync(ev); closeSync(er); }
+    // End the child's whole process group before re-hashing the protected set.
+    if (child && child.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ } }
+  };
   try {
-    child = spawn(bin(), childArgv(out.prompt, cfg, out.append_system_prompt), { cwd, env: childEnv(process.env, cfg), detached: true, stdio: ['ignore', ev, er] });
-    exitCode = await new Promise((res) => {
-      child.on('error', () => res(127));
-      child.on('close', (code, sig) => res(sig ? 128 : code ?? 1));
-    });
-  } finally { closeSync(ev); closeSync(er); process.removeListener('SIGINT', onSig); process.removeListener('SIGTERM', onSig); }
-  // End the child's whole process group before re-hashing the protected set.
-  if (child && child.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ } }
-  const c = classify(cwd, { round: out.round, eventsPath: out.events_path, exitCode, stderrPath: errPath });
+    await launch();
+    // A launch the CLI rejects for its advisor → relaunched ONCE without it, never twice.
+    if (advisor) {
+      let err = '';
+      try { err = readFileSync(errPath, 'utf8'); } catch { /* none */ }
+      advisorOff = advisorOffOf(exitCode, err);
+      if (advisorOff === 'rejected') { advisor = null; await launch(); }
+    }
+  } finally { process.removeListener('SIGINT', onSig); process.removeListener('SIGTERM', onSig); }
+  const c0 = classify(cwd, { round: out.round, eventsPath: out.events_path, exitCode, stderrPath: errPath });
+  const c = { ...c0, advisor_off: advisorOff || c0.advisor_off };
   const r = record(cwd, { round: out.round, classified: c, digest: out.state_digest, held, inProcess: true, now: (deps.now || Date.now)() });
   return { code: r.code, line: r.line, record: r };
 }

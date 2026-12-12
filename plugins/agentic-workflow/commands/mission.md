@@ -170,7 +170,9 @@ Read `.plans/<mission>.state.md` → `Next up:`. For each pending brief:
    marked `[x]` when verified — or `[~]` if it is parked/awaiting you, never left
    `[ ]` once picked up — handoff entry, `Next up:` advanced). Apply the
    **one-corrective-retry rule** (§5): on failure, retry once (that is a session —
-   increment `Sessions used:`); a second failure stops and surfaces to the owner.
+   increment `Sessions used:` and run `ledger.mjs <mission> correctives +1`; if
+   it refuses for a missing line, add `Correctives: 0` under `Reviewer runs:`
+   once and re-run it); a second failure stops and surfaces to the owner.
    A `claude-p` `blocked` whose `blocked_reason` starts `budget:` is re-spawned
    **once** on its preset row's `fallback` via the Agent tool — that IS the
    corrective retry; a second block surfaces.
@@ -273,7 +275,7 @@ inferences.
      it. `batch` — the phase already sits on `staging`; the human merges
      staging → default once, at the batched end-of-mission confirmation.
 - **REQUEST CHANGES** → one corrective session (`S<n>-fix`, increment
-  `Sessions used:`), then re-review; if it still fails, surface to the human.
+  `Sessions used:` and `ledger.mjs <mission> correctives +1`), then re-review; if it still fails, surface to the human.
 - **Surfacing** (both branches): when an owner channel is configured (§12),
   send the gate-tier notification — merge waits carry the PR link (the human
   merges where it lives); escalations and open questions carry decision

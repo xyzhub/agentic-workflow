@@ -59,21 +59,24 @@
       "description": "runner.mjs begin --json: the round is started and the lock is held.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["contract_version", "round", "unit", "prompt", "append_system_prompt", "env", "events_path", "state_digest"],
+      "required": ["contract_version", "round", "unit", "prompt", "append_system_prompt", "model", "advisor", "env", "events_path", "state_digest"],
       "properties": {
         "contract_version": { "type": "integer", "enum": [1] },
         "round": { "type": "integer" },
         "unit": { "type": "string" },
         "prompt": { "description": "The child turn's prompt: the unit slash command alone (it expands only when it opens the prompt).", "type": "string" },
         "append_system_prompt": { "description": "The round rules (docs are the source of truth, Docs vs code, the gh token rule, the ask note); pass as --append-system-prompt.", "type": "string" },
+        "model": { "description": "runner.json model: pass as --model <model>; null = the CLI default. Always set when advisor is.", "type": ["string", "null"] },
+        "advisor": { "description": "runner.json advisor.model: pass as --advisor <advisor> beside --model; null = no advisor. A launch the CLI rejects for it (classify advisor_off rejected) is relaunched ONCE without it.", "type": ["string", "null"] },
         "env": {
-          "description": "Variables the caller adds to the child env (it also deletes CLAUDECODE, CLAUDE_CODE_ENTRYPOINT, AGENTIC_WORKFLOW_CHILD and the two Anthropic key variables).",
+          "description": "Variables the caller adds to the child env (it also deletes CLAUDECODE, CLAUDE_CODE_ENTRYPOINT, AGENTIC_WORKFLOW_CHILD and the two Anthropic key variables). A null value = DELETE that variable from the child env.",
           "type": "object",
           "additionalProperties": false,
-          "required": ["AGENTIC_WORKFLOW_UNATTENDED", "CLAUDE_CODE_AUTO_COMPACT_WINDOW"],
+          "required": ["AGENTIC_WORKFLOW_UNATTENDED", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_CODE_DISABLE_ADVISOR_TOOL"],
           "properties": {
             "AGENTIC_WORKFLOW_UNATTENDED": { "type": "string", "enum": ["1"] },
-            "CLAUDE_CODE_AUTO_COMPACT_WINDOW": { "type": "string" }
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW": { "type": "string" },
+            "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": { "description": "'1' with no advisor (a user advisorModel cannot attach one); null with one (the variable would make --advisor inert).", "type": ["string", "null"], "enum": ["1", null] }
           }
         },
         "events_path": { "description": "Where the caller writes the turn's stream-json (0600; never surfaced).", "type": "string" },
@@ -84,15 +87,16 @@
       "description": "runner.mjs classify --json: a finished turn mapped to the exit contract (pure: no lock, no spawn).",
       "type": "object",
       "additionalProperties": false,
-      "required": ["contract_version", "round", "code", "outcome", "reason", "tokens", "session_id"],
+      "required": ["contract_version", "round", "code", "outcome", "reason", "tokens", "session_id", "advisor_off"],
       "properties": {
         "contract_version": { "type": "integer", "enum": [1] },
         "round": { "type": "integer" },
         "code": { "type": "integer", "enum": [0, 1, 20, 21, 22, 30, 75] },
         "outcome": { "type": "string", "enum": ["done", "crashed", "gate-pending", "handoff-failed", "no-progress", "budget-stop", "auth-expired"] },
         "reason": { "type": "string" },
-        "tokens": { "description": "input + output + cache_creation + cache_read from the last result event; the tick budget when the turn reported no usage.", "type": "integer" },
-        "session_id": { "type": ["string", "null"] }
+        "tokens": { "description": "The larger of (input + output + cache_creation + cache_read in the last result event's usage) and (inputTokens + outputTokens + cacheReadInputTokens + cacheCreationInputTokens over every modelUsage entry — where the advisor's tokens appear); the tick budget when the turn reported no usage.", "type": "integer" },
+        "session_id": { "type": ["string", "null"] },
+        "advisor_off": { "description": "Why the round's requested advisor was not used: rejected (the CLI refused it at launch — relaunch once without it), below-rank (the CLI kept it off for the main model); null otherwise or with no advisor.", "type": ["string", "null"], "enum": ["rejected", "below-rank", null] }
       }
     },
     "record": {

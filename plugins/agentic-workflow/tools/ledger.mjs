@@ -13,6 +13,7 @@
 //   node ledger.mjs <mission> next-up "<text>"
 //   node ledger.mjs <mission> sessions +1 | =N
 //   node ledger.mjs <mission> reviewer-runs +1 | =N
+//   node ledger.mjs <mission> correctives +1 | =N
 //   node ledger.mjs <mission> close
 //   flags: --plans <dir> (default .plans) · --date YYYY-MM-DD (default today)
 //          --commit (git add + conventional commit + push; the commit ends with
@@ -43,7 +44,7 @@ export const OB_ROW = new RegExp(
   `^- \\[([ x~])\\] ([^·]+?) · added ${OB_DATE} \\(([^)]+)\\) — do: (.+?) — when: (.+?) — probe: (.+)$`
 );
 export const GLYPHS = ['[ ]', '[~]', '[x]'];
-export const VERBS = ['mark', 'fire', 'promote', 'handoff', 'next-up', 'sessions', 'reviewer-runs', 'close'];
+export const VERBS = ['mark', 'fire', 'promote', 'handoff', 'next-up', 'sessions', 'reviewer-runs', 'correctives', 'close'];
 
 export class Refusal extends Error { constructor(msg) { super(msg); this.exit = 2; } }
 export class Usage extends Error { constructor(msg) { super(msg); this.exit = 1; } }
@@ -183,6 +184,20 @@ export function reviewerRuns(lines, arg) {
   return `Reviewer runs: ${next}`;
 }
 
+// `Correctives: <int>` sits under `Reviewer runs:`; bumped where a corrective
+// session starts (AC-35). Rate = Correctives ÷ Sessions used, advisor on vs off.
+export function correctives(lines, arg) {
+  const i = lines.findIndex((l) => /^Correctives:\s*\d+/.test(l));
+  if (i === -1) throw new Refusal('the ledger has no `Correctives: <int>` line — add `Correctives: 0` under `Reviewer runs:`');
+  const cur = +lines[i].match(/\d+/)[0];
+  let next;
+  if (/^\+\d+$/.test(arg ?? '')) next = cur + +arg.slice(1);
+  else if (/^=\d+$/.test(arg ?? '')) next = +arg.slice(1);
+  else throw new Usage('correctives takes +N or =N');
+  lines[i] = `Correctives: ${next}`;
+  return `Correctives: ${next}`;
+}
+
 export function close(lines, date) {
   const sec = closing(lines);
   const open = rows(lines).filter((r) => r.start > sec.start && r.start < sec.end)
@@ -238,6 +253,7 @@ export function apply(o) {
   else if (verb === 'next-up') summary = nextUp(lines, args[0]);
   else if (verb === 'sessions') summary = sessions(lines, args[0]);
   else if (verb === 'reviewer-runs') summary = reviewerRuns(lines, args[0]);
+  else if (verb === 'correctives') summary = correctives(lines, args[0]);
   else if (verb === 'close') summary = close(lines, o.date);
   writeFileSync(ledgerPath, lines.join('\n'));
   return { touched, summary, message: `plan(${path.basename(ledgerPath, '.state.md')}): ${verb} — ${summary.replace(/\s+/g, ' ').slice(0, 60)}` };

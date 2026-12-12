@@ -68,6 +68,8 @@ checkpoint against the §6 done-means line.
   Under the codex adapter, report `blocked` with `blocked_reason: deviation: …`
   (the distillate enum has no `deviation` value).
 
+When an advisor tool is available, consult it once before you report done.
+
 ## Verify, then hand off
 
 Run the project's test and typecheck/lint gates to a green signal. For a runtime

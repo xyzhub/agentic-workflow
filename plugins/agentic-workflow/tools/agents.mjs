@@ -22,8 +22,8 @@ const USAGE = `agents.mjs — the machine-readable agent registry.
   node agents.mjs --help
 
 Prints { plugin_version, agents: [ { name, source, description, summary, phase,
-model, tools, effective:{model, runtime, effort, boundary_escalation, skills, tools},
-override: null | {path, kind[], base_version, base_sha} } ] }, validated by
+model, tools, effective:{model, runtime, effort, boundary_escalation, skills, tools,
+advisor}, override: null | {path, kind[], base_version, base_sha} } ] }, validated by
 templates/agents-registry.schema.json. source is 'plugin' or 'project' (a
 .claude/agents file that shadows nothing); phase is on-demand when no lifecycle
 phase maps the role.`;
@@ -62,6 +62,9 @@ function fmValue(text, key) {
   const hit = frontmatterBlock(text).split('\n').find((l) => l.startsWith(`${key}:`));
   return hit ? hit.slice(key.length + 1).trim() : null;
 }
+
+// The `advisor:` tune field (AC-34): a model id, or null when unset or `off`.
+const advisorOf = (text) => { const v = fmValue(text, 'advisor'); return v && v !== 'off' ? v : null; };
 
 const toList = (v) => (v == null ? [] : v.replace(/^\[|\]$/g, '').split(',').map((s) => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean));
 
@@ -112,6 +115,7 @@ function overrideKind(baseText, shadowText) {
   if (diff('runtime')) kind.push('runtime');
   if (diff('effort')) kind.push('effort');
   if (diff('boundary_escalation')) kind.push('boundary_escalation');
+  if (diff('advisor')) kind.push('advisor');
   if (toList(fmValue(baseText, 'tools')).join(',') !== toList(fmValue(shadowText, 'tools')).join(',')) kind.push('tools');
   if (skillsList(baseText).join(',') !== skillsList(shadowText).join(',')) kind.push('skills');
   if (bodyMinusBanner(baseText) !== bodyMinusBanner(shadowText)) kind.push('prompt');
@@ -144,6 +148,7 @@ export function registry(projectDir = process.cwd()) {
       boundary_escalation: name === 'reviewer' ? (fmValue(src, 'boundary_escalation') || 'on') : null,
       skills: skillsList(src),
       tools: hasShadow ? toolsOrNull(fmValue(src, 'tools')) : baseTools,
+      advisor: advisorOf(src),
     };
 
     let override = null;
@@ -198,6 +203,7 @@ export function registry(projectDir = process.cwd()) {
           boundary_escalation: name === 'reviewer' ? (fmValue(text, 'boundary_escalation') || 'on') : null,
           skills: skillsList(text),
           tools: toolsOrNull(fmValue(text, 'tools')),
+          advisor: advisorOf(text),
         },
         override: null,
       });

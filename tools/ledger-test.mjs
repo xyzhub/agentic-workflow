@@ -184,6 +184,16 @@ console.log('handoff / next-up / sessions');
   writeFileSync(path.join(d, '.plans/demo.state.md'), noRv);
   const rv3 = run(d, 'reviewer-runs', '+1');
   ok('reviewer-runs refuses when the line is absent, says where to add it, file byte-identical', rv3.code === 2 && /add `Reviewer runs: 0` under `Sessions used:`/.test(rv3.out) && rv3.ledger === noRv, rv3.out);
+  const withC = rv2.ledger.replace(/^Reviewer runs: 4$/m, 'Reviewer runs: 4\nCorrectives: 0');
+  writeFileSync(path.join(d, '.plans/demo.state.md'), withC);
+  const cr = run(d, 'correctives', '+1');
+  ok('correctives +1 increments the `Correctives:` line', cr.code === 0 && /^Correctives: 1$/m.test(cr.ledger) && /ledger: Correctives: 1/.test(cr.out), cr.out);
+  const cr2 = run(d, 'correctives', '=3');
+  ok('correctives =N sets it', cr2.code === 0 && /^Correctives: 3$/m.test(cr2.ledger), cr2.out);
+  const noC = cr2.ledger.replace(/^Correctives: 3\n/m, '');
+  writeFileSync(path.join(d, '.plans/demo.state.md'), noC);
+  const cr3 = run(d, 'correctives', '+1');
+  ok('correctives refuses when the line is absent, says where to add it, file byte-identical', cr3.code === 2 && /add `Correctives: 0` under `Reviewer runs:`/.test(cr3.out) && cr3.ledger === noC, cr3.out);
   // a ledger with no handoff entries yet: the entry goes above `Next up:`
   writeFileSync(path.join(d, '.plans/demo.state.md'), LEDGER.replace('- 2026-10-10 planner: trio authored.\n\n', ''));
   const h0 = run(d, 'handoff', 'first entry');

@@ -42,7 +42,7 @@ stack; don't assume a framework's defaults.
 Run the gates green. Prove the guard actually blocks: e.g. boot with the required
 config missing and confirm it refuses; forge an unsigned request and confirm
 rejection; exceed the rate limit and confirm 429. Add tests for each hardening
-rule (fail-closed matrix, not just the happy path). Then:
+rule (fail-closed matrix, not just the happy path). When an advisor tool is available, consult it once before you report done. Then:
 - log deviations in the ledger;
 - return a **bounded** hand-off (§6.2): each control added, how you proved it
   (the signal), and what the reviewer should independently re-verify — a

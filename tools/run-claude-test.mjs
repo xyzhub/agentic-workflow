@@ -45,12 +45,16 @@ const fs = require('node:fs');
 const path = require('node:path');
 const argv = process.argv.slice(2);
 const spec = JSON.parse(fs.readFileSync(process.env.SHIM_SPEC, 'utf8'));
-const keys = ['CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'AGENTIC_WORKFLOW_CHILD', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT'];
+const keys = ['CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'AGENTIC_WORKFLOW_CHILD', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_DISABLE_ADVISOR_TOOL'];
 const env = {};
 for (const k of keys) env[k] = k in process.env ? process.env[k] : null;
 const si = argv.indexOf('--system-prompt-file');
 const spf = si >= 0 && fs.existsSync(argv[si + 1]) ? fs.readFileSync(argv[si + 1], 'utf8') : null;
 fs.writeFileSync(spec.record, JSON.stringify({ argv, cwd: process.cwd(), env, spf }));
+fs.appendFileSync(spec.record + '.all', JSON.stringify({ argv, env }) + '\\n');
+// Probe (ii) shapes: a CLI that rejects the advisor at launch / runs it below rank.
+if (argv.includes('--advisor') && spec.advisorReject) { process.stderr.write(spec.advisorReject); process.exit(1); }
+if (argv.includes('--advisor') && spec.advisorWarn) process.stderr.write(spec.advisorWarn);
 for (const [rel, content] of Object.entries(spec.writes || {})) {
   fs.mkdirSync(path.dirname(rel), { recursive: true });
   fs.writeFileSync(rel, content);
@@ -80,7 +84,7 @@ const DONE = {
   deviations: [],
   next: [],
   blocked_reason: null,
-  runtime: { name: 'claude', model: 'x', effort: 'low', thread_id: null },
+  runtime: { name: 'claude', model: 'x', effort: 'low', thread_id: null, advisor: null, advisor_off: null },
   usage: null,
   high_impact_touched: null,
 };
@@ -146,6 +150,7 @@ function runAdapter(args, { repo, spec = {}, env = {}, pathDecoy = false, noBin 
     out: existsSync(out) ? JSON.parse(readFileSync(out, 'utf8')) : null,
     events: existsSync(`${out}.events.jsonl`) ? readFileSync(`${out}.events.jsonl`, 'utf8') : null,
     record: rec,
+    recordPath: record,
     decoyMarker: childEnv.DECOY_MARKER,
   };
 }
@@ -352,6 +357,54 @@ group('EXIT map');
   const ign = runAdapter(LEAN, { repo, spec: { writes: { 'secret.log': 'x' } } });
   ok('a NEW git-ignored write is reported as a deviation (changed_paths cannot see it)',
     ign.out.deviations.some((x) => /wrote git-ignored secret\.log/.test(x)) && ign.out.changed_paths.length === 0, JSON.stringify(ign.out.deviations));
+}
+
+group('advisor (AC-33; probe record 2026-12-12)');
+{
+  const all = (r) => readFileSync(`${r.recordPath}.all`, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const off = runAdapter(LEAN, { repo, env: { CLAUDE_CODE_DISABLE_ADVISOR_TOOL: '' } });
+  ok('advisor absent by default: no --advisor, CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 on the child, runtime.advisor null',
+    !off.record.argv.includes('--advisor') && off.record.env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL === '1'
+    && off.out.runtime.advisor === null && off.out.runtime.advisor_off === null && validate(off.out, SCHEMA).length === 0, JSON.stringify(off.out.runtime));
+  const on = runAdapter([...LEAN, '--advisor', 'fable'], { repo, env: { CLAUDE_CODE_DISABLE_ADVISOR_TOOL: '1' } });
+  const a = on.record.argv;
+  ok('--advisor fable → the option `--advisor fable` (probe row (i) spelling), runtime.advisor fable, distillate validates',
+    flagVal(a, '--advisor') === 'fable' && on.out.runtime.advisor === 'fable' && on.out.runtime.advisor_off === null && validate(on.out, SCHEMA).length === 0, JSON.stringify(on.out.runtime));
+  ok('--model is always present beside --advisor', flagVal(a, '--model') === 'claude-haiku-5-5' && a.indexOf('--model') < a.indexOf('--advisor'));
+  ok('an inherited CLAUDE_CODE_DISABLE_ADVISOR_TOOL is deleted when --advisor is passed (probe (v-c): it makes the option inert)',
+    on.record.env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL === null, JSON.stringify(on.record.env));
+  const offFlag = runAdapter([...LEAN, '--advisor', 'off'], { repo });
+  ok('--advisor off → no option, the disable variable set', !offFlag.record.argv.includes('--advisor') && offFlag.record.env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL === '1');
+  const big = runAdapter([...LEAN, '--advisor', 'opus', '--resume', 'sess-0', '--resume-input', '150000'], { repo });
+  ok('a resume above the 100,000 cap drops the option (advisor_off resume-over-cap), disable variable set',
+    !big.record.argv.includes('--advisor') && big.record.env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL === '1' && big.out.runtime.advisor === null && big.out.runtime.advisor_off === 'resume-over-cap', JSON.stringify(big.out.runtime));
+  const small = runAdapter([...LEAN, '--advisor', 'opus', '--resume', 'sess-0', '--resume-input', '90000'], { repo });
+  ok('a resume below the cap keeps the option', flagVal(small.record.argv, '--advisor') === 'opus' && small.out.runtime.advisor === 'opus');
+  const capped = runAdapter([...LEAN, '--advisor', 'opus', '--resume', 'sess-0', '--resume-input', '90000', '--advisor-max-context', '50000'], { repo });
+  ok('--advisor-max-context beats the default cap', !capped.record.argv.includes('--advisor') && capped.out.runtime.advisor_off === 'resume-over-cap');
+  const unk = runAdapter([...LEAN, '--advisor', 'opus', '--resume', 'sess-0'], { repo });
+  ok('--resume without --resume-input → no advisor (advisor_off resume-input-unknown)', !unk.record.argv.includes('--advisor') && unk.out.runtime.advisor_off === 'resume-input-unknown');
+  const rej = runAdapter([...LEAN, '--advisor', 'claude-haiku-4-5'], { repo, spec: { advisorReject: 'Error: The model "claude-haiku-4-5" cannot be used as an advisor.\n' } });
+  const rl = all(rej);
+  ok('retry-once: a launch rejected for its advisor relaunches ONCE without it (2 launches, the second with no option and the disable variable), advisor_off rejected, exit 0',
+    rl.length === 2 && rl[0].argv.includes('--advisor') && !rl[1].argv.includes('--advisor') && rl[1].env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL === '1'
+    && rej.status === 0 && rej.out.runtime.advisor === null && rej.out.runtime.advisor_off === 'rejected', `${rl.length} ${JSON.stringify(rej.out && rej.out.runtime)}`);
+  const never = runAdapter([...LEAN, '--advisor', 'opus'], { repo, spec: { exit: 1, events: '', stderr: 'Error: The model "claude-sonnet-4-5" does not support the advisor tool.\n', advisorReject: 'Error: The model "claude-sonnet-4-5" does not support the advisor tool.\n' } });
+  ok('never two retries: a relaunch that fails again is not retried (2 launches total)', all(never).length === 2 && never.status === 1, `${all(never).length}`);
+  const other = runAdapter([...LEAN, '--advisor', 'opus'], { repo, spec: { exit: 1, events: '', stderr: 'Error: something else\n' } });
+  ok('a failure that does not name the advisor is not retried', all(other).length === 1 && other.status === 1);
+  const below = runAdapter([...LEAN, '--advisor', 'claude-haiku-5-5'], { repo, spec: { advisorWarn: '"claude-haiku-5-5" cannot advise "claude-sonnet-5-5" (the advisor must be at least as capable as the main model). The advisor will not be used for the main model.\n' } });
+  ok('a below-rank pairing runs once, no retry, advisor_off below-rank', all(below).length === 1 && below.status === 0 && below.out.runtime.advisor === 'claude-haiku-5-5' && below.out.runtime.advisor_off === 'below-rank', JSON.stringify(below.out.runtime));
+  const bad = runAdapter([...LEAN, '--advisor', 'x;rm'], { repo });
+  ok('an --advisor value that is not a model id → usage error, no spawn', bad.status === 1 && bad.record === null);
+  const fmRole = '---\nname: x\nmodel: claude-sonnet-5-5\nadvisor: opus\n---\nbody\n';
+  ok('resolveRun: CLI --advisor > role frontmatter advisor: > off',
+    mod.resolveRun({ role: 'x' }, fmRole).advisor === 'opus' && mod.resolveRun({ role: 'x', advisor: 'off' }, fmRole).advisor === null
+    && mod.resolveRun({ role: 'x', advisor: 'fable' }, fmRole).advisor === 'fable' && mod.resolveRun({ role: 'x', model: 'm' }, '---\nname: x\n---\n').advisor === null);
+  ok('advisorOffOf: the two probe rejection texts → rejected only on a non-zero exit',
+    mod.advisorOffOf(1, 'Error: The model "claude-haiku-4-5" cannot be used as an advisor.') === 'rejected'
+    && mod.advisorOffOf(1, 'Error: The model "claude-sonnet-4-5" does not support the advisor tool.') === 'rejected'
+    && mod.advisorOffOf(0, 'Error: The model "x" cannot be used as an advisor.') === null);
 }
 
 group('CLAUDE_BIN beats PATH');

@@ -45,7 +45,7 @@ agent), `base version` from `override.base_version`. Close with the one-liners:
    `${CLAUDE_PLUGIN_ROOT}/agents/<agent>.md` **fresh** (never edit a stale
    body — the base prompt may have moved), then re-apply every frontmatter key
    the OLD shadow already carried (`model`, `runtime`, `effort`,
-   `boundary_escalation`, `tools`, `skills`, `maxTurns`) plus the one this tune
+   `boundary_escalation`, `advisor`, `tools`, `skills`, `maxTurns`) plus the one this tune
    sets, so tunes compose. **Exception:** if the old shadow is a **prompt** override (its
    body differs from the base), do NOT recopy — edit its frontmatter in place
    and recommend `/agentic-workflow:tune <agent> rebase` so the body catches up
@@ -64,7 +64,7 @@ agent), `base version` from `override.base_version`. Close with the one-liners:
 
    (`override.base_sha` in the registry is this stamp read back from the
    banner; `rebase` re-hashes the cached old base and compares.) `<kind>` names what changed (`model`,
-   `runtime`, `effort`, `boundary-escalation`, `tools`, `skills`, `prompt`,
+   `runtime`, `effort`, `boundary-escalation`, `advisor`, `tools`, `skills`, `prompt`,
    `preset:<name>`); when several compose, list them — a tune on a preset
    shadow appends after it (`preset:lean, model`): the hand tune wins for that
    agent. Pre-1.54 shadows whose banner has no
@@ -122,6 +122,33 @@ kind `effort`. Honoured on **both runtimes**:
   line of the role prompt at launch (`mission.md` step 2). The report says which applied.
 - **codex** — the adapter passes `--effort <level>` straight through to the
   Codex reasoning-effort config (`model_reasoning_effort=<level>`), unchanged.
+
+## `/agentic-workflow:tune <agent> advisor <model>|off` — Claude Code advisor
+
+Set `advisor: <model>` in the shadow (`fable`, `opus`, `sonnet` or a full id;
+`off` removes the key); banner kind `advisor`; `tools/agents.mjs` reports it as
+`effective.advisor`. It applies where the role runs as its own `claude -p`
+(`tools/run-claude.mjs` passes `--advisor <model>` beside an explicit
+`--model`), and its subagents consult it too (advisor probe record row (iii),
+2026-12-12). Unset, that launch sets `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`.
+
+- **Refuse** when the role's runtime is `codex` — the advisor is a Claude Code
+  option.
+- **Refuse** a pairing the CLI rejects at launch, quoting the probe record row
+  (ii): `claude-haiku-4-5` as the advisor ("Error: The model
+  "claude-haiku-4-5" cannot be used as an advisor.") and a main model without
+  advisor support such as `claude-sonnet-4-5` ("Error: The model
+  "claude-sonnet-4-5" does not support the advisor tool."; supported main
+  models: Fable, Opus 4.6+, Sonnet 4.6+, Haiku 4.5, Haiku 5.5 —
+  code.claude.com/docs/en/advisor.md).
+- **Warn, do not refuse,** when the advisor ranks below the role's model in
+  the documentation's pairing table (e.g. `sonnet` for an Opus 5.5 role,
+  `claude-haiku-5-5` for Sonnet 5.5): the launch runs but the CLI prints
+  "… cannot advise … The advisor will not be used for the main model." (row
+  (ii-c)), and the distillate reports `advisor_off: below-rank`.
+- Note in the report: each consult re-reads the whole transcript uncached, and
+  a resumed thread above `.claude/runner.json` `advisor.max_context_tokens`
+  (default 100,000) launches without it.
 
 ## `/agentic-workflow:tune <agent> tools <a,b,…>` — tool list
 

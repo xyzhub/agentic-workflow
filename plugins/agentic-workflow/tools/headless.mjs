@@ -9,8 +9,10 @@
 //       a prompt loop: each line you type is one `claude -p --resume` turn.
 //   node tools/headless.mjs run <mission> [--ticks N] [--cwd <dir>]
 //       Unattended: one `/agentic-workflow:mission <mission> continue` tick per
-//       fresh `claude -p`, until the ledger is Closed, a tick makes no progress
-//       (waiting on the owner — answer via the §12 owner channel), or N ticks.
+//       runner round (tools/runner.mjs roundOnce: lock, counters, one `round:`
+//       line printed per tick — no live tool view), until the ledger is Closed,
+//       a tick makes no progress (waiting on the owner — answer via the §12
+//       owner channel), or N ticks.
 //   node tools/headless.mjs setup [--cwd <dir>] [--shell-alias]
 //       Write .claude/headless.json and print the commands; --shell-alias also
 //       installs `ccp` (a POSIX sh executable in ~/.local/bin, any shell) and
@@ -156,26 +158,33 @@ async function run(o, cwd, cfg) {
   const mission = o._[1];
   if (!mission) throw new Error('usage: headless.mjs run <mission> [--ticks N]');
   const ticks = Number(o.ticks || cfg.ticks || 10);
-  const mode = permissionMode(o, cfg);
-  const { HEADLESS_ASK_NOTE } = await import('./ask.mjs');
-  const { makeUi, clean } = await import('./ccp-ui.mjs');
-  const ui = await makeUi();
-  const totals = {};
+  // Each tick is one runner round (AC-9): the lock, the docs-only note, the
+  // counters and the `round:` line come from runner.mjs. ccp keeps its own unit
+  // and ask note; the live tool-by-tool view is gone (the round streams to a
+  // file — Assumed 2026-11-13, owner-locked 2026-12-12).
+  const { roundOnce, readConfig: runnerConfig } = await import('./runner.mjs');
+  const { clean } = await import('./ccp-ui.mjs');
+  const rcfg = { ...runnerConfig(cwd), permission_mode: permissionMode(o, cfg) };
+  const unit = `/agentic-workflow:mission ${mission} continue`;
   for (let i = 1; i <= ticks; i++) {
     const before = ledgerState(cwd, mission);
     if (!before) throw new Error(`no ledger .plans/${mission}.state.md`);
     if (before.closed) { console.error(`mission ${mission} is closed — done.`); return 0; }
     if (await answerPending(cwd, mission, cfg)) continue; // answers in → next tick reads them
     console.error(`tick ${i}/${ticks}: ${clean(before.nextUp).trim()}`);
-    const rc = await turn(claudeArgs({ prompt: `/agentic-workflow:mission ${mission} continue`, mode, note: HEADLESS_ASK_NOTE }), cwd, ui, totals);
+    const r = await roundOnce(cwd, rcfg, { unit, ask: 'page' });
+    console.error(clean(r.line));
     const after = ledgerState(cwd, mission);
-    if (rc !== 0) { console.error(`tick ${i} exited ${rc} — stopping.`); return rc; }
-    if (after.closed) { console.error(`mission ${mission} closed.`); return 0; }
-    if (await answerPending(cwd, mission, cfg)) continue;
-    if (after.nextUp === before.nextUp && after.sessions === before.sessions) {
+    if (after && after.closed) { console.error(`mission ${mission} closed.`); return 0; }
+    if (r.code === 0) continue;
+    if (r.code === 20) { await answerPending(cwd, mission, cfg); continue; }
+    if (r.code === 22) {
+      if (await answerPending(cwd, mission, cfg)) continue; // it asked via ask.mjs (not a gate)
       console.error('no progress and no question asked — the mission is waiting on something else (check the ledger / owner channel). Stopping.');
       return 3;
     }
+    console.error(`tick ${i} exited ${r.code} — stopping.`);
+    return r.code;
   }
   console.error(`reached ${ticks} ticks — re-run to continue.`);
   return 0;

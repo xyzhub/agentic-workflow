@@ -52,6 +52,10 @@ command, or "run `/agentic-workflow:doctor fix`").
     never by running `execpolicy check`, which returns `forbidden` in an
     untrusted repo and would report protection that is not live. A missing trust
     entry is **🔴, not 🟡**: the rules file is present but inert until trusted.
+- **Advisor** — rounds: off, or the model from `runner.json` `advisor.model`;
+  🟡 when the last `round:` line (`runner.mjs status --json` `rounds`) ends
+  `adv=off(<reason>)` — name the reason. Roles: the model per role from
+  `agents.mjs --json` `effective.advisor`, as configured (never 🟡).
 - **Owner channel** (§12) — if §10 records one: the named env vars resolve and
   the owner id is present. In `fix` mode, send a test message ("doctor test —
   reply not needed") and report whether the send succeeded; stale entries in

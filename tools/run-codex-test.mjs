@@ -108,7 +108,7 @@ const DONE_MSG = JSON.stringify({
   deviations: [],
   next: ['reviewer should check the sandbox derivation'],
   blocked_reason: null,
-  runtime: { name: 'codex', model: 'gpt-6-astra', effort: 'medium', thread_id: null },
+  runtime: { name: 'codex', model: 'gpt-6-astra', effort: 'medium', thread_id: null, advisor: null, advisor_off: null },
   usage: null,
   high_impact_touched: null,
 });

@@ -9,7 +9,8 @@
 //                       [--preset <name>] [--model <id>] [--effort <level>]
 //                       [--max-turns <n>] [--compact-window <tokens>]
 //                       [--allowed-tools <list>] [--resume <session-id>]
-//                       [--note "<corrective>"] [--help]
+//                       [--note "<corrective>"] [--advisor <model>|off]
+//                       [--advisor-max-context <n>] [--resume-input <n>] [--help]
 //
 // Exit codes (the orchestrator branches on these, never on stdout):
 //   0  done     the distillate says done
@@ -44,11 +45,42 @@ import {
   PLUGIN_ROOT, SCHEMA_PATH, briefText, roleFile, stripFrontmatter, frontmatterValue, toolsOf, validate,
   statusSnapshot, changedPaths, highImpactPatterns, highImpactTouched,
 } from './run-codex.mjs';
+import { readConfig } from './runner.mjs';
 
 export const PRESETS_PATH = path.join(PLUGIN_ROOT, 'templates/tune-presets.json');
 export const DEFAULTS = { compactWindow: 100000, maxTurns: 24, readBudget: 500, effort: 'low' };
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const ROLE_RE = /^[a-z][a-z0-9-]*$/;
+const ADVISOR_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+// ── the advisor (Claude Code's --advisor; probe record 2026-12-12) ─────────
+export const ADVISOR_CAP_DEFAULT = 100000; // OQ-10, owner 2026-11-12
+// Probe (ii-a)/(ii-b): a launch the CLI refuses exits 1 with an `Error:` line
+// naming the advisor ("cannot be used as an advisor", "does not support the
+// advisor tool"). Probe (ii-c): a below-rank pairing still runs; stderr says
+// the advisor "will not be used". Shared with runner.mjs.
+export const ADVISOR_REJECT_RE = /^Error: [^\n]*\badvisor\b/m;
+export const ADVISOR_BELOW_RE = /cannot advise "[^"\n]*" \(the advisor must be at least as capable/;
+export const advisorOffOf = (exitCode, stderr) => {
+  const t = String(stderr || '');
+  if (exitCode !== 0 && ADVISOR_REJECT_RE.test(t)) return 'rejected';
+  if (ADVISOR_BELOW_RE.test(t)) return 'below-rank';
+  return null;
+};
+// Off means off: no option → CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1; the option →
+// an inherited disable variable is deleted (it makes --advisor inert, probe (v-c)).
+export function advisorEnv(env, advisor) {
+  if (advisor) delete env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL;
+  else env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL = '1';
+  return env;
+}
+// The per-launch cap: a resumed thread above it (or of unknown size) gets no advisor.
+export function advisorForLaunch(advisor, { resume = null, resumeInput = null, cap = ADVISOR_CAP_DEFAULT } = {}) {
+  if (!advisor) return { advisor: null, off: null };
+  if (resume && (resumeInput === null || resumeInput === undefined)) return { advisor: null, off: 'resume-input-unknown' };
+  if (resume && Number(resumeInput) > Number(cap)) return { advisor: null, off: 'resume-over-cap' };
+  return { advisor, off: null };
+}
 
 const USAGE = `run-claude.mjs — run one workflow role as a child \`claude -p\` (runtime claude-p).
 
@@ -58,6 +90,8 @@ const USAGE = `run-claude.mjs — run one workflow role as a child \`claude -p\`
                       [--max-turns <n>] [--compact-window <tokens>]
                       [--allowed-tools "<A,B,Bash(git log:*)>"]
                       [--resume <session-id>] [--note "<corrective text>"]
+                      [--advisor <model>|off] [--advisor-max-context <n>]
+                      [--resume-input <n>]
 
   --role     a role in the plugin's agents/. A \`.claude/agents/<role>.md\`
              shadow in --cwd (tune or preset) wins. Its body becomes the
@@ -82,6 +116,17 @@ const USAGE = `run-claude.mjs — run one workflow role as a child \`claude -p\`
                     is refused (exit 3): scope it, e.g. \`Bash(git log:*)\`.
   --resume   continue a child session (the distillate's runtime.thread_id).
   --note     corrective text appended last, for a retry.
+  --advisor  Claude Code's advisor for this launch (\`fable\`, \`opus\`,
+             \`sonnet\` or a full id) or \`off\`; default the role's
+             \`advisor:\` frontmatter, else off. Passed with an explicit
+             --model. Off sets CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 on the child
+             (a user \`advisorModel\` cannot attach one). A launch the CLI
+             rejects for its advisor is relaunched ONCE without it.
+  --advisor-max-context  per-launch cap: a --resume whose thread input is
+             above it launches with no advisor. Default .claude/runner.json
+             \`advisor.max_context_tokens\`, else 100000.
+  --resume-input  the resumed thread's input side (the prior distillate's
+             usage.input_tokens). A --resume without it → no advisor.
 
 Environment:
   CLAUDE_BIN  absolute path to the claude binary. Overrides PATH — this is what
@@ -96,6 +141,7 @@ export function parseArgs(argv) {
     ['--preset', 'preset'], ['--model', 'model'], ['--effort', 'effort'],
     ['--max-turns', 'maxTurns'], ['--compact-window', 'compactWindow'],
     ['--allowed-tools', 'allowedTools'], ['--resume', 'resume'], ['--note', 'note'],
+    ['--advisor', 'advisor'], ['--advisor-max-context', 'advisorMaxContext'], ['--resume-input', 'resumeInput'],
   ]);
   const o = { help: false };
   for (let i = 0; i < argv.length; i++) {
@@ -113,9 +159,10 @@ export function parseArgs(argv) {
   }
   if (!ROLE_RE.test(o.role)) return { error: `--role "${o.role}" is not a role name` };
   if (o.effort && !EFFORTS.includes(o.effort)) return { error: `--effort must be one of ${EFFORTS.join(', ')}` };
-  for (const k of ['maxTurns', 'compactWindow']) {
-    if (o[k] !== undefined && !/^[0-9]+$/.test(o[k])) return { error: `--${k === 'maxTurns' ? 'max-turns' : 'compact-window'} must be an integer` };
+  for (const k of ['maxTurns', 'compactWindow', 'advisorMaxContext', 'resumeInput']) {
+    if (o[k] !== undefined && !/^[0-9]+$/.test(o[k])) return { error: `--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)} must be an integer` };
   }
+  if (o.advisor !== undefined && !ADVISOR_RE.test(o.advisor)) return { error: `--advisor "${o.advisor}" is not a model id or off` };
   return o;
 }
 
@@ -175,6 +222,9 @@ export function resolveRun(o, roleText, presetsPath = PRESETS_PATH) {
   if (model && aliases[model] && /^claude-/.test(aliases[model])) model = aliases[model];
   if (!model || model === 'inherit') return { error: `no model for "${o.role}" — pass --model or --preset` };
   const effort = o.effort || row.effort || fm('effort') || DEFAULTS.effort;
+  const adv = o.advisor || fm('advisor') || 'off';
+  const advisor = adv === 'off' ? null : adv;
+  if (advisor && !ADVISOR_RE.test(advisor)) return { error: `advisor "${advisor}" is not a model id or off` };
   if (!EFFORTS.includes(effort)) return { error: `effort "${effort}" is not one of ${EFFORTS.join(', ')}` };
   const maxTurns = Number(o.maxTurns || row.maxTurns || fm('maxTurns') || DEFAULTS.maxTurns);
   const compactWindow = Number(o.compactWindow || row.compact_window || DEFAULTS.compactWindow);
@@ -191,7 +241,7 @@ export function resolveRun(o, roleText, presetsPath = PRESETS_PATH) {
   if (!o.allowedTools && Array.isArray(row.allowed_tools) && shadow) {
     allowed = allowed.filter((t) => own.has(t.replace(/\(.*$/, '').trim()));
   }
-  return { model, effort, maxTurns, compactWindow, readBudget, allowed };
+  return { model, effort, maxTurns, compactWindow, readBudget, allowed, advisor };
 }
 
 // --tools takes base names (the tools that EXIST in the child); --allowedTools
@@ -233,12 +283,15 @@ export function buildPrompt(o, r) {
 }
 
 // ── argv + env ─────────────────────────────────────────────────────────────
-export function buildArgv({ systemPromptFile, r, schemaText, prompt, resume = null }) {
+export function buildArgv({ systemPromptFile, r, schemaText, prompt, resume = null, advisor = null }) {
   const a = ['-p'];
   if (resume) a.push('--resume', resume);
   a.push(
     '--system-prompt-file', systemPromptFile,
-    '--model', r.model,
+    '--model', r.model, // always explicit: the advisor pairing is checked against it
+  );
+  if (advisor) a.push('--advisor', advisor);
+  a.push(
     '--max-turns', String(r.maxTurns),
     '--autocompact', String(r.compactWindow),
     '--effort', r.effort,
@@ -257,13 +310,13 @@ export function buildArgv({ systemPromptFile, r, schemaText, prompt, resume = nu
 }
 
 // A copy of the parent env: never a mutation of process.env.
-export function childEnv(parent, compactWindow) {
+export function childEnv(parent, compactWindow, advisor = null) {
   const env = { ...parent };
   delete env.CLAUDECODE;
   delete env.CLAUDE_CODE_ENTRYPOINT;
   env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(compactWindow);
   env.AGENTIC_WORKFLOW_CHILD = '1';
-  return env;
+  return advisorEnv(env, advisor);
 }
 
 export const FORBIDDEN = ['--bare', 'bypassPermissions', '--dangerously-skip-permissions', '--allow-dangerously-skip-permissions'];
@@ -306,7 +359,7 @@ export function parseStream(text) {
 // ── distillate assembly ────────────────────────────────────────────────────
 const EXIT = { done: 0, failed: 1, blocked: 3 };
 
-const runtimeOf = (r, model, threadId) => ({ name: 'claude-p', model, effort: r ? r.effort : '', thread_id: threadId || null });
+const runtimeOf = (r, model, threadId, adv = {}) => ({ name: 'claude-p', model, effort: r ? r.effort : '', thread_id: threadId || null, advisor: adv.advisor || null, advisor_off: adv.off || null });
 
 const EMPTY = (o, r, status, summary, extra = {}) => ({
   status,
@@ -356,21 +409,43 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   const tmp = mkdtempSync(path.join(tmpdir(), 'run-claude-'));
   const systemPromptFile = path.join(tmp, `${o.role}.md`);
   writeFileSync(systemPromptFile, stripFrontmatter(readFileSync(rf, 'utf8')));
-  const args = buildArgv({ systemPromptFile, r, schemaText, prompt, resume: o.resume || null });
+  // The per-launch advisor cap (AC-33): CLI > runner.json > 100,000.
+  let cap = ADVISOR_CAP_DEFAULT;
+  if (o.advisorMaxContext !== undefined) cap = Number(o.advisorMaxContext);
+  else {
+    try { const c = readConfig(o.cwd).advisor; if (c && Number.isInteger(c.max_context_tokens) && c.max_context_tokens > 0) cap = c.max_context_tokens; } catch { /* unreadable runner.json → the default cap */ }
+  }
+  const adv = advisorForLaunch(r.advisor, { resume: o.resume || null, resumeInput: o.resumeInput ?? null, cap });
+  const argsFor = (advisor) => buildArgv({ systemPromptFile, r, schemaText, prompt, resume: o.resume || null, advisor });
+  let args = argsFor(adv.advisor);
   if (args.some((a) => FORBIDDEN.includes(a))) {
     rmSync(tmp, { recursive: true, force: true });
     console.error(`run-claude: refusing to run — ${FORBIDDEN.join(' / ')} must never be passed`);
     return 1;
   }
-  const cenv = childEnv(env, r.compactWindow);
+  let cenv = childEnv(env, r.compactWindow, adv.advisor);
 
   mkdirSync(path.dirname(path.resolve(o.out)), { recursive: true });
   const before = statusSnapshot(o.cwd);
   const ignoredBefore = ignoredSnapshot(o.cwd);
   const bin = resolveBin(env);
-  const res = spawnSync(bin, args, {
+  const launch = () => spawnSync(bin, args, {
     cwd: o.cwd, env: cenv, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
   });
+  let res = launch();
+  let retried = false;
+  // A launch the CLI rejects for its advisor → relaunched ONCE without it, never twice.
+  if (adv.advisor && advisorOffOf(res.status, res.stderr) === 'rejected') {
+    if (res.stderr) process.stderr.write(res.stderr);
+    adv.advisor = null;
+    adv.off = 'rejected';
+    args = argsFor(null);
+    cenv = childEnv(env, r.compactWindow, null);
+    res = launch();
+    retried = true;
+  } else if (adv.advisor && advisorOffOf(res.status, res.stderr) === 'below-rank') {
+    adv.off = 'below-rank';
+  }
   rmSync(tmp, { recursive: true, force: true });
   const events = res.stdout || '';
   const stderr = res.stderr || '';
@@ -383,8 +458,9 @@ export function main(argv = process.argv.slice(2), env = process.env) {
     bin,
     role_file: rf,
     argv: args.slice(0, -1).map((a) => (a === schemaText ? '<distillate.schema.json>' : a)).concat('<prompt>'),
-    child_env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: cenv.CLAUDE_CODE_AUTO_COMPACT_WINDOW, AGENTIC_WORKFLOW_CHILD: cenv.AGENTIC_WORKFLOW_CHILD, CLAUDECODE: cenv.CLAUDECODE ?? null, CLAUDE_CODE_ENTRYPOINT: cenv.CLAUDE_CODE_ENTRYPOINT ?? null },
+    child_env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: cenv.CLAUDE_CODE_AUTO_COMPACT_WINDOW, AGENTIC_WORKFLOW_CHILD: cenv.AGENTIC_WORKFLOW_CHILD, CLAUDECODE: cenv.CLAUDECODE ?? null, CLAUDE_CODE_ENTRYPOINT: cenv.CLAUDE_CODE_ENTRYPOINT ?? null, CLAUDE_CODE_DISABLE_ADVISOR_TOOL: cenv.CLAUDE_CODE_DISABLE_ADVISOR_TOOL ?? null },
     parent_window: parentWindow ?? null,
+    advisor: adv.advisor, advisor_off: adv.off, advisor_retried: retried,
     exit: res.status,
   };
   try { writeFileSync(`${o.out}.events.jsonl`, `${JSON.stringify(record)}\n${events}`); } catch { /* best effort */ }
@@ -415,7 +491,7 @@ export function main(argv = process.argv.slice(2), env = process.env) {
     d.high_impact_touched = hi;
     d.deviations = [...(Array.isArray(d.deviations) ? d.deviations : []), ...evidence];
     d.next = [...(Array.isArray(d.next) ? d.next : []), parentNote];
-    d.runtime = runtimeOf(r, modelUsed, threadId);
+    d.runtime = runtimeOf(r, modelUsed, threadId, adv);
     d.usage = usageOf(s.result && s.result.usage) || d.usage || null;
     writeOut(o.out, d);
     return EXIT[d.status] ?? EXIT.failed;

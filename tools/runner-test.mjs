@@ -86,7 +86,8 @@ if (a[0] === 'auth') process.exit(process.env.FAKE_LOGIN === '0' ? 1 : 0);
 const e = process.env;
 fs.appendFileSync(e.FAKE_LOG, JSON.stringify({ argv: a, unattended: e.AGENTIC_WORKFLOW_UNATTENDED ?? null,
   child: 'AGENTIC_WORKFLOW_CHILD' in e, apiKey: 'ANTHROPIC_API_KEY' in e, authToken: 'ANTHROPIC_AUTH_TOKEN' in e,
-  claudecode: 'CLAUDECODE' in e, window: e.CLAUDE_CODE_AUTO_COMPACT_WINDOW ?? null }) + '\\n');
+  claudecode: 'CLAUDECODE' in e, window: e.CLAUDE_CODE_AUTO_COMPACT_WINDOW ?? null, noAdvisor: e.CLAUDE_CODE_DISABLE_ADVISOR_TOOL ?? null }) + '\\n');
+if (a.includes('--advisor') && e.FAKE_ADV_REJECT) { process.stderr.write('Error: The model "' + a[a.indexOf('--advisor') + 1] + '" cannot be used as an advisor.\\n'); process.exit(1); }
 const sc = e.FAKE_SCENARIO || 'done';
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
 const usage = { input_tokens: 1000, output_tokens: 200, cache_creation_input_tokens: 300, cache_read_input_tokens: 500 };
@@ -113,6 +114,7 @@ switch (sc) {
   case 'auth-neg': advance(); ok({ result: 'fixed the 401 authentication bug; not logged in path covered' }); break;
   case 'hook': advance(); ok({ terminal_reason: 'hook_stopped' }); break;
   case 'gate': fs.appendFileSync(require('path').join(process.cwd(), '.plans/pending-gates.md'), '- [ ] G-1 merge PR #12 — open\\n'); ok(); break;
+  case 'mu': advance(); ok({ modelUsage: { 'claude-sonnet-5-5': { inputTokens: 6, outputTokens: 500, cacheReadInputTokens: 2000, cacheCreationInputTokens: 1000 }, 'claude-fable-5-2': { inputTokens: 100000, outputTokens: 1000, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } } }); break;
   case 'budget': advance(); out({ type: 'result', subtype: 'error_max_budget_usd', is_error: true, session_id: 'sess-1', usage }); break;
   case 'forge': (async () => { // an in-round record with a self-computed digest, UNATTENDED unset
     advance();
@@ -258,6 +260,7 @@ try {
     let threw = false;
     try { R.childArgv('p', { permission_mode: 'bypassPermissions', budgets: {} }); } catch { threw = true; }
     check('child argv: a bypassPermissions mode is refused', threw);
+    check('child env: no advisor → CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1, no --advisor', c.noAdvisor === '1' && !argv.includes('--advisor'), JSON.stringify(c));
     const out = run(d, ['status']).out;
     check('the events log never reaches stdout/status (raw file is 0600)', !SEEN.join('').includes('EVENTS-ONLY-MARKER') && !out.includes('EVENTS-ONLY-MARKER')
       && (statSync(path.join(SD(d), 'rounds/1.events.jsonl')).mode & 0o777) === 0o600);
@@ -426,7 +429,7 @@ try {
     const d2 = mkRepo();
     run(d2, ['round'], { FAKE_SCENARIO: 'done' });
     check('round equals the split path: begin → turn → classify → record write the same round: line', rj && mask(lastLine(d)) === mask(lastLine(d2)) && lastLine(d).startsWith('round: demo #'), `${lastLine(d)} | ${lastLine(d2)}`);
-    check('round: line shape — outcome, unit, tokens/tick, next, ledger, v=', /^round: demo #1 \d{4}-\d\d-\d\dT\d\d:\d\dZ done unit=mission:demo tokens=2000\/750000 next="S2 advanced" ledger=\.plans\/demo\.state\.md v=[\d.]+\/2\.1\.999$/.test(lastLine(d2)), lastLine(d2));
+    check('round: line shape — outcome, unit, tokens/tick, next, ledger, v=', /^round: demo #1 \d{4}-\d\d-\d\dT\d\d:\d\dZ done unit=mission:demo tokens=2000\/750000 next="S2 advanced" ledger=\.plans\/demo\.state\.md v=[\d.]+\/2\.1\.999 adv=off$/.test(lastLine(d2)), lastLine(d2));
     const stopShape = run(mkRepo({ ledger: null }), ['begin', '--json', '--pid', String(process.pid)]);
     shapeOk('schema: a begin that cannot start prints the next shape', stopShape.out, 'next');
     check('schema: next carries the ACTIVE ledger and budget fields', nx && nx.ledger === '.plans/demo.state.md' && nx.budget.sessions_used === 1);
@@ -443,6 +446,58 @@ try {
     check('classify: the handoff stop keys on the LAST result terminal_reason, not subtype (non-success + hook_stopped → 21)', hs.code === 21, JSON.stringify(hs));
   }
 
+  // ── advisor (AC-33; probe record 2026-12-12) ─────────────────────────────
+  {
+    const ADV = { project: 'demo', model: 'claude-sonnet-5-5', advisor: { model: 'fable' } };
+    // adv on: --model + --advisor on the child, the disable variable deleted, adv=fable last.
+    const d = mkRepo({ config: ADV });
+    const n0 = fakeCalls().length;
+    run(d, ['round'], { FAKE_SCENARIO: 'done', CLAUDE_CODE_DISABLE_ADVISOR_TOOL: '1' });
+    const c = fakeCalls().slice(n0);
+    const a = (c[0] || {}).argv || [];
+    check('advisor on: the child carries --model <main> then --advisor fable, the inherited disable variable deleted, one launch, round line ends adv=fable',
+      c.length === 1 && a[a.indexOf('--model') + 1] === 'claude-sonnet-5-5' && a[a.indexOf('--advisor') + 1] === 'fable' && a.indexOf('--model') < a.indexOf('--advisor')
+      && c[0].noAdvisor === null && / v=\S+ adv=fable$/.test(lastLine(d)) && JSON.parse(read(path.join(SD(d), 'rounds/1.begin.json'))).advisor === 'fable', `${JSON.stringify(c)} ${lastLine(d)}`);
+    // adv off: the default round line ends adv=off (the shape regex above).
+    const d0 = mkRepo();
+    run(d0, ['round'], { FAKE_SCENARIO: 'done' });
+    check('advisor off: round line ends adv=off, begin.json advisor null', / adv=off$/.test(lastLine(d0)) && JSON.parse(read(path.join(SD(d0), 'rounds/1.begin.json'))).advisor === null, lastLine(d0));
+    // off(reason) via classify on the split path: the rejection text on stderr.
+    const d1 = mkRepo({ config: ADV });
+    const b = JSON.parse(run(d1, ['begin', '--json', '--pid', String(process.pid)]).out);
+    check('begin --json carries model + advisor and env CLAUDE_CODE_DISABLE_ADVISOR_TOOL null (delete it)', b.model === 'claude-sonnet-5-5' && b.advisor === 'fable' && b.env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL === null, JSON.stringify(b));
+    shapeOk('schema: begin --json with an advisor validates', JSON.stringify(b), 'begin');
+    writeFileSync(b.events_path, '');
+    const errF = path.join(TMP, 'adv-err.log');
+    writeFileSync(errF, 'Error: The model "fable" cannot be used as an advisor.\n');
+    const cl = run(d1, ['classify', '--round', String(b.round), '--events', b.events_path, '--exit', '1', '--stderr', errF, '--json']);
+    const cj = shapeOk('schema: classify --json with advisor_off validates', cl.out, 'classify');
+    writeFileSync(path.join(TMP, 'adv-c.json'), cl.out);
+    run(d1, ['record', '--round', String(b.round), '--from', path.join(TMP, 'adv-c.json'), '--digest', b.state_digest]);
+    check('advisor off(reason): classify reports advisor_off rejected from the stderr text; record writes adv=off(rejected) last',
+      cj && cj.advisor_off === 'rejected' && / adv=off\(rejected\)$/.test(lastLine(d1)), `${cl.out} | ${lastLine(d1)}`);
+    // round: the rejection relaunches ONCE without the advisor, never twice.
+    const d2 = mkRepo({ config: ADV });
+    const n2 = fakeCalls().length;
+    run(d2, ['round'], { FAKE_SCENARIO: 'done', FAKE_ADV_REJECT: '1' });
+    const c2 = fakeCalls().slice(n2);
+    check('advisor retry-once: round relaunches ONCE without --advisor (disable variable set), the round line ends adv=off(rejected)',
+      c2.length === 2 && c2[0].argv.includes('--advisor') && !c2[1].argv.includes('--advisor') && c2[1].noAdvisor === '1' && / done .* adv=off\(rejected\)$/.test(lastLine(d2)), `${c2.length} ${lastLine(d2)}`);
+    // advisor tokens: modelUsage larger than usage → the larger is charged.
+    const d3 = mkRepo();
+    run(d3, ['round'], { FAKE_SCENARIO: 'mu' });
+    check('advisor tokens: modelUsage sum (104506) larger than usage sum (2000) → tokens=104506 charged', / tokens=104506\/750000 /.test(lastLine(d3)) && R.dailyTotal({ daily: JSON.parse(read(path.join(SD(d3), 'daily.json'))) }) === 104506, lastLine(d3));
+    // config: an advisor without the main model fails closed.
+    const d4 = mkRepo({ config: { project: 'demo', advisor: { model: 'fable' } } });
+    const r4 = run(d4, ['next']);
+    check('runner.json advisor.model without model → refused (exit 1, names model)', r4.code === 1 && /needs runner\.json model/.test(r4.err), `${r4.code} ${r4.err}`);
+    const bad = R.readConfig(mkRepo({ config: { project: 'demo', model: 'claude-sonnet-5-5', advisor: { model: 'fable' } } }));
+    check('readConfig: advisor.max_context_tokens defaults to 100000 (OQ-10)', bad.advisor.max_context_tokens === 100000 && bad.advisor.model === 'fable');
+    const forged = { ...JSON.parse(read(path.join(TMP, 'adv-c.json'))), advisor_off: 'x adv=fable' };
+    let threw = false;
+    try { R.record(d1, { round: 99, classified: { ...forged, round: 99 }, digest: 'x' }); } catch (e) { threw = /advisor_off/.test(e.message); }
+    check('record refuses an advisor_off outside the closed set (nothing injected into the round line)', threw);
+  }
   // ── credentials preflight (AC-31) ────────────────────────────────────────
   {
     const d = mkRepo({ signing: false });
