@@ -145,6 +145,8 @@ S1; OQ-10 before S1b; the rest of OQ-8 and OQ-9 before S4._
 
 ## Handoff log (newest first)
 
+- 2026-12-12 2026-12-12 — narrow plan-judge (Fable) on 1faa7ec..c36af28: REVISE. PJ-B1..B6 all resolved by 6c02fc0 (clean); 3 blockers B1–B3 all in the orchestrator's AC-13 amendment (S4 master ranges off by the insert; S2 budget over 1,500; no hook saved the model). Fixed with advisories A1–A5 in adbc8f5: model from transcript .message.model (observed = modelSettings key), key-ordered precedence, S2 1,483, S4 ranges +28, harness HOME pin. Second REVISE → owner decides: accept or one more narrow check of c36af28..adbc8f5.
+
 - 2026-12-12 2026-12-12 — AC-13 amended for native per-model autocompact window (c36af28); narrow plan-judge re-check spawned (Fable, one-shot) on 1faa7ec..c36af28. Push blocked: GitHub token expired 2026-11-28.
 
 - 2026-11-13 2026-11-13 planner plan-judge revision returned: 6c02fc0 — PJ-B1 protected `<state>/TAMPERED` (only `resume --confirm-approvers` clears; stop/pause never overwrite a tampered STOP); PJ-B2 reconcile baseline (answers.jsonl length+hash inside a three-part `state_digest`); PJ-B3 missing/rewritten lock at record = 30 (S1b carry-in); PJ-B4 any failed step-0 observation stops S1b; PJ-B5 S4 reads by line range ≈ 1,305; PJ-B6 value rows. Advisories applied: alert delivery, `expire --force`, §5 block moved S4 → S4b; live lock = every repo session unattended (stated in run.md + runbook); Telegram settled from core.telegram.org/bots/api (no fetch-by-id; consumed updates gone → reconcile voids, gate re-asked); `resume` without flag = dry run. Reads: S1b 1,435 · S2 1,465 · S3 1,065 · S4 1,305 · S4b 1,225 · S5 1,060. `ccp run` rendering still Assumed (owner question unanswered).
