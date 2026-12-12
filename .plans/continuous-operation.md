@@ -1373,6 +1373,16 @@ release (S5).
 - Assumed 2026-11-13 (planner) — `ccp run` on `roundOnce` loses its live
   tool-by-tool rendering (the round stream goes to a file). If the owner
   wants it kept, S1b step 6 leaves `headless.mjs` untouched instead.
+- 2026-12-12 (owner, locked: "2. A") — `ccp run` moves onto `roundOnce`
+  as S1b step 6 says and loses its live tool-by-tool view (round output goes
+  to the round file; `tail -f` it). Reason: keeping the old path would leave
+  a second round driver outside the daily cap, STOP file, round lock and
+  tamper checks. A later streaming view is allowed; skipping the
+  protections is not. The `Assumed` line above is settled by this.
+- 2026-12-12 (owner, locked: "1. A") — the AC-13 per-model-window
+  amendment as fixed in adbc8f5 is accepted without a further plan-judge
+  run after the second REVISE (all three blockers were in the
+  orchestrator's own amendment; ckpt-s2 verifies AC-13 against code).
 - Ceremony: this repo's profile is `proposed` → every gate `required`:
   plan-judge, phase-reviewer (Fable, `security-boundary`: `hooks/`, `tools/`,
   `templates/`, `hooks.json`, `codex.rules` — `templates/gate-classes.md:32`),
