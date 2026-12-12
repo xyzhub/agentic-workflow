@@ -145,6 +145,8 @@ S1; OQ-10 before S1b; the rest of OQ-8 and OQ-9 before S4._
 
 ## Handoff log (newest first)
 
+- 2026-12-12 2026-12-12 S1b builder returned DONE (Opus): c031483 N3 mark deleted (repeat record = 30) · 8a9e131 live round row (step 0 PASS: exit 0, $0.92, command expanded, sources rule held, record written) · 05c6ab8 advisor probe record (i–v; ~$9 probes; caps overshoot ~$0.3) · 22f81dc advisor launch/cap/fallback, tune field, Correctives, headless run on roundOnce · ef63d78 relaunch fix. Gates per builder: runner-test 138, run-claude-test 97, agents-test 34, ledger-test 71, headless-test 15, run-codex-test 253, lint clean. Flags for review: ccp run exits 10 (idle) on the tick after answering a question; ccp child now drops both Anthropic key vars; unbriefed choices (runner.json model key, env null = delete, required advisor fields in distillate schema). Pushed. ckpt-s1b reviewer (Fable) spawning on 8df2f01..ef63d78.
+
 - 2026-12-12 2026-12-12 owner (locked): 1 → A, AC-13 fix adbc8f5 accepted, no further plan-judge; 2 → A, ccp run moves onto roundOnce, live view dropped (master Locked decisions). Plan gates closed; S1b starts.
 
 - 2026-12-12 2026-12-12 — narrow plan-judge (Fable) on 1faa7ec..c36af28: REVISE. PJ-B1..B6 all resolved by 6c02fc0 (clean); 3 blockers B1–B3 all in the orchestrator's AC-13 amendment (S4 master ranges off by the insert; S2 budget over 1,500; no hook saved the model). Fixed with advisories A1–A5 in adbc8f5: model from transcript .message.model (observed = modelSettings key), key-ordered precedence, S2 1,483, S4 ranges +28, harness HOME pin. Second REVISE → owner decides: accept or one more narrow check of c36af28..adbc8f5.
