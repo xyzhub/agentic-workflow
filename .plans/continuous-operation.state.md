@@ -145,6 +145,8 @@ S1; OQ-10 before S1b; the rest of OQ-8 and OQ-9 before S4._
 
 ## Handoff log (newest first)
 
+- 2026-12-12 2026-12-12 owner (locked): 1 → A, AC-13 fix adbc8f5 accepted, no further plan-judge; 2 → A, ccp run moves onto roundOnce, live view dropped (master Locked decisions). Plan gates closed; S1b starts.
+
 - 2026-12-12 2026-12-12 — narrow plan-judge (Fable) on 1faa7ec..c36af28: REVISE. PJ-B1..B6 all resolved by 6c02fc0 (clean); 3 blockers B1–B3 all in the orchestrator's AC-13 amendment (S4 master ranges off by the insert; S2 budget over 1,500; no hook saved the model). Fixed with advisories A1–A5 in adbc8f5: model from transcript .message.model (observed = modelSettings key), key-ordered precedence, S2 1,483, S4 ranges +28, harness HOME pin. Second REVISE → owner decides: accept or one more narrow check of c36af28..adbc8f5.
 
 - 2026-12-12 2026-12-12 — AC-13 amended for native per-model autocompact window (c36af28); narrow plan-judge re-check spawned (Fable, one-shot) on 1faa7ec..c36af28. Push blocked: GitHub token expired 2026-11-28.
