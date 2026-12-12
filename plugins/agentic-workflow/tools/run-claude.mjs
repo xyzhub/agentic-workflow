@@ -69,6 +69,16 @@ export const advisorOffOf = (exitCode, stderr, ran = false) => {
   if (ADVISOR_BELOW_RE.test(t)) return 'below-rank';
   return null;
 };
+// The main model from a result's modelUsage: once an advisor is attached its
+// model has its own key there (probe (iv)), in no promised order. Prefer the
+// launch model (exact, then an alias contained in the key), else the first key
+// that is not the advisor's; the launch model when modelUsage is empty.
+export function mainModelOf(modelUsage, launchModel = null, advisorModel = null) {
+  const keys = modelUsage && typeof modelUsage === 'object' ? Object.keys(modelUsage) : [];
+  const has = (k, m) => !!m && (k === m || k.includes(m));
+  return keys.find((k) => k === launchModel) || keys.find((k) => has(k, launchModel))
+    || keys.find((k) => !has(k, advisorModel)) || launchModel || keys[0] || null;
+}
 // Off means off: no option → CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1; the option →
 // an inherited disable variable is deleted (it makes --advisor inert, probe (v-c)).
 export function advisorEnv(env, advisor) {
@@ -482,7 +492,7 @@ export function main(argv = process.argv.slice(2), env = process.env) {
 
   const paths = changedPaths(o.cwd, before);
   const hi = highImpactTouched(paths, highImpactPatterns(o.cwd));
-  const modelUsed = (s.result && s.result.modelUsage && Object.keys(s.result.modelUsage)[0]) || r.model;
+  const modelUsed = mainModelOf(s.result && s.result.modelUsage, r.model, adv.advisor);
   const threadId = (s.result && s.result.session_id) || (s.init && s.init.session_id) || o.resume || null;
   const evidence = [...ignoredSnapshot(o.cwd)].filter((p) => !ignoredBefore.has(p))
     .map((p) => `warning: the run wrote git-ignored ${p} — not in changed_paths; review it by hand`);

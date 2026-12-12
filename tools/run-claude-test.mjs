@@ -404,6 +404,11 @@ group('advisor (AC-33; probe record 2026-12-12)');
   ok('resolveRun: CLI --advisor > role frontmatter advisor: > off',
     mod.resolveRun({ role: 'x' }, fmRole).advisor === 'opus' && mod.resolveRun({ role: 'x', advisor: 'off' }, fmRole).advisor === null
     && mod.resolveRun({ role: 'x', advisor: 'fable' }, fmRole).advisor === 'fable' && mod.resolveRun({ role: 'x', model: 'm' }, '---\nname: x\n---\n').advisor === null);
+  const mu = { 'claude-fable-1': { inputTokens: 900 }, 'claude-sonnet-5-5': { inputTokens: 10 } };
+  ok('mainModelOf: the advisor key listed first is skipped — launch model exact, alias, or the first non-advisor key (A2)',
+    mod.mainModelOf(mu, 'claude-sonnet-5-5', 'fable') === 'claude-sonnet-5-5' && mod.mainModelOf(mu, 'sonnet', 'fable') === 'claude-sonnet-5-5'
+    && mod.mainModelOf(mu, null, 'fable') === 'claude-sonnet-5-5' && mod.mainModelOf(null, 'claude-sonnet-5-5', 'fable') === 'claude-sonnet-5-5'
+    && mod.mainModelOf({ 'claude-haiku-5-5': {} }, null, null) === 'claude-haiku-5-5');
   ok('advisorOffOf: the two probe rejection texts → rejected only on a non-zero exit',
     mod.advisorOffOf(1, 'Error: The model "claude-haiku-4-5" cannot be used as an advisor.') === 'rejected'
     && mod.advisorOffOf(1, 'Error: The model "claude-sonnet-4-5" does not support the advisor tool.') === 'rejected'
