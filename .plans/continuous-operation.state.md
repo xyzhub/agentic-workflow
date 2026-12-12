@@ -219,4 +219,4 @@ S1; OQ-10 before S1b; the rest of OQ-8 and OQ-9 before S4._
 
 - 2026-10-27 planned: trio authored from `docs/product/decisions/2026-10-27-continuous-operation-brief.md` (L1–L5 + the Source-of-truth and Docs-vs-code principles; L3 as refined: per-client subscription, NO account check, no API key) + memos D1-A/D2/D3-B/D4-C/D5-A/D6-A/D7-B as far as L1 allows + the EGM borrows + counsel; mode `phases`, Estimate 6 (owner lock; checkpoints inside sessions), build branch `feat/continuous-operation`, version 1.70.0; OQ-1..5 to the owner before S0; S1 gated on OB-32 fired (S0).
 
-Next up: S1b running (session 5/8; carry-in: delete N3 retry mark + planted-mark case, missing/rewritten lock at record = 30; step 0: one live round; step 6 ccp run → roundOnce, owner-locked 2026-12-12) → ckpt-s1b → S2 → S3 → S4 → S4b → S5. S1 row stays [~] until ckpt-s1b APPROVE.
+Next up: S1b-fix running (session 6/8; revert ccp run to 8df2f01 + A1 split-path adv= + A2 runtime.model) → narrow ckpt-s1b re-review → S2 → S3 → S4 → S4b → S5. S1 row stays [~] until ckpt-s1b APPROVE.
