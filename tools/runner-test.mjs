@@ -483,6 +483,12 @@ try {
     const c2 = fakeCalls().slice(n2);
     check('advisor retry-once: round relaunches ONCE without --advisor (disable variable set), the round line ends adv=off(rejected)',
       c2.length === 2 && c2[0].argv.includes('--advisor') && !c2[1].argv.includes('--advisor') && c2[1].noAdvisor === '1' && / done .* adv=off\(rejected\)$/.test(lastLine(d2)), `${c2.length} ${lastLine(d2)}`);
+    // a turn that ran (result event) is never re-run, whatever its stderr says.
+    const d5 = mkRepo({ config: ADV });
+    const b5 = JSON.parse(run(d5, ['begin', '--json', '--pid', String(process.pid)]).out);
+    writeFileSync(b5.events_path, `${JSON.stringify({ type: 'result', subtype: 'error_during_execution', is_error: true, session_id: 's', usage: { input_tokens: 5 } })}\n`);
+    const c5 = JSON.parse(run(d5, ['classify', '--round', String(b5.round), '--events', b5.events_path, '--exit', '1', '--stderr', errF, '--json']).out);
+    check('advisor: a turn that ran (a result event) is not reported rejected, so it is never relaunched', c5.advisor_off === null, JSON.stringify(c5));
     // advisor tokens: modelUsage larger than usage → the larger is charged.
     const d3 = mkRepo();
     run(d3, ['round'], { FAKE_SCENARIO: 'mu' });

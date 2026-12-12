@@ -384,6 +384,7 @@ group('advisor (AC-33; probe record 2026-12-12)');
   ok('--advisor-max-context beats the default cap', !capped.record.argv.includes('--advisor') && capped.out.runtime.advisor_off === 'resume-over-cap');
   const unk = runAdapter([...LEAN, '--advisor', 'opus', '--resume', 'sess-0'], { repo });
   ok('--resume without --resume-input → no advisor (advisor_off resume-input-unknown)', !unk.record.argv.includes('--advisor') && unk.out.runtime.advisor_off === 'resume-input-unknown');
+  ok('--resume-input 0 counts as unknown (a last result can report zero usage, probe (iv))', mod.advisorForLaunch('opus', { resume: 's', resumeInput: '0' }).off === 'resume-input-unknown');
   const rej = runAdapter([...LEAN, '--advisor', 'claude-haiku-4-5'], { repo, spec: { advisorReject: 'Error: The model "claude-haiku-4-5" cannot be used as an advisor.\n' } });
   const rl = all(rej);
   ok('retry-once: a launch rejected for its advisor relaunches ONCE without it (2 launches, the second with no option and the disable variable), advisor_off rejected, exit 0',
@@ -393,6 +394,8 @@ group('advisor (AC-33; probe record 2026-12-12)');
   ok('never two retries: a relaunch that fails again is not retried (2 launches total)', all(never).length === 2 && never.status === 1, `${all(never).length}`);
   const other = runAdapter([...LEAN, '--advisor', 'opus'], { repo, spec: { exit: 1, events: '', stderr: 'Error: something else\n' } });
   ok('a failure that does not name the advisor is not retried', all(other).length === 1 && other.status === 1);
+  const ranRej = runAdapter([...LEAN, '--advisor', 'opus'], { repo, spec: { exit: 1, stderr: 'Error: the advisor said something\n' } });
+  ok('a turn that ran (a result event) and then exited non-zero with an advisor Error line is NOT re-run', all(ranRej).length === 1 && ranRej.out.runtime.advisor_off === null, `${all(ranRej).length}`);
   const below = runAdapter([...LEAN, '--advisor', 'claude-haiku-5-5'], { repo, spec: { advisorWarn: '"claude-haiku-5-5" cannot advise "claude-sonnet-5-5" (the advisor must be at least as capable as the main model). The advisor will not be used for the main model.\n' } });
   ok('a below-rank pairing runs once, no retry, advisor_off below-rank', all(below).length === 1 && below.status === 0 && below.out.runtime.advisor === 'claude-haiku-5-5' && below.out.runtime.advisor_off === 'below-rank', JSON.stringify(below.out.runtime));
   const bad = runAdapter([...LEAN, '--advisor', 'x;rm'], { repo });

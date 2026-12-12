@@ -647,7 +647,7 @@ export function classify(cwd, { round, eventsPath, exitCode = null, stderrPath =
   const tokens = used == null ? cfg.budgets.tick_tokens : used;
   const sessionId = (r && r.session_id) || (s.init && s.init.session_id) || null;
   // A rejected advisor (probe (ii)) — the split-path supervisor relaunches once itself.
-  const advisorOff = b.advisor ? advisorOffOf(exitCode == null ? (r ? 0 : 1) : exitCode, stderr) : null;
+  const advisorOff = b.advisor ? advisorOffOf(exitCode == null ? (r ? 0 : 1) : exitCode, stderr, !!r) : null;
   const out = (code, outcome, reason) => ({ contract_version: CONTRACT_VERSION, round: n, code, outcome, reason, tokens, session_id: sessionId, advisor_off: advisorOff });
   const resultText = r && typeof r.result === 'string' ? r.result : '';
   // The one place classify reads subtype: 75 only when the turn did not succeed.
@@ -816,8 +816,10 @@ export async function roundOnce(cwd, cfg, deps = {}) {
     // A launch the CLI rejects for its advisor → relaunched ONCE without it, never twice.
     if (advisor) {
       let err = '';
+      let evs = '';
       try { err = readFileSync(errPath, 'utf8'); } catch { /* none */ }
-      advisorOff = advisorOffOf(exitCode, err);
+      try { evs = readFileSync(out.events_path, 'utf8'); } catch { /* none */ }
+      advisorOff = advisorOffOf(exitCode, err, !!parseStream(evs).result);
       if (advisorOff === 'rejected') { advisor = null; await launch(); }
     }
   } finally { process.removeListener('SIGINT', onSig); process.removeListener('SIGTERM', onSig); }

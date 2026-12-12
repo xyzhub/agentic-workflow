@@ -58,12 +58,14 @@ export const ADVISOR_CAP_DEFAULT = 100000; // OQ-10, owner 2026-11-12
 // Probe (ii-a)/(ii-b): a launch the CLI refuses exits 1 with an `Error:` line
 // naming the advisor ("cannot be used as an advisor", "does not support the
 // advisor tool"). Probe (ii-c): a below-rank pairing still runs; stderr says
-// the advisor "will not be used". Shared with runner.mjs.
+// the advisor "will not be used". Shared with runner.mjs. `rejected` also needs
+// what the probe saw: no turn ran (no result event) — a turn that ran is never
+// re-run.
 export const ADVISOR_REJECT_RE = /^Error: [^\n]*\badvisor\b/m;
 export const ADVISOR_BELOW_RE = /cannot advise "[^"\n]*" \(the advisor must be at least as capable/;
-export const advisorOffOf = (exitCode, stderr) => {
+export const advisorOffOf = (exitCode, stderr, ran = false) => {
   const t = String(stderr || '');
-  if (exitCode !== 0 && ADVISOR_REJECT_RE.test(t)) return 'rejected';
+  if (exitCode !== 0 && !ran && ADVISOR_REJECT_RE.test(t)) return 'rejected';
   if (ADVISOR_BELOW_RE.test(t)) return 'below-rank';
   return null;
 };
@@ -77,7 +79,8 @@ export function advisorEnv(env, advisor) {
 // The per-launch cap: a resumed thread above it (or of unknown size) gets no advisor.
 export function advisorForLaunch(advisor, { resume = null, resumeInput = null, cap = ADVISOR_CAP_DEFAULT } = {}) {
   if (!advisor) return { advisor: null, off: null };
-  if (resume && (resumeInput === null || resumeInput === undefined)) return { advisor: null, off: 'resume-input-unknown' };
+  // 0 counts as unknown: the last result's usage can be all zero (probe (iv)).
+  if (resume && (resumeInput === null || resumeInput === undefined || Number(resumeInput) === 0)) return { advisor: null, off: 'resume-input-unknown' };
   if (resume && Number(resumeInput) > Number(cap)) return { advisor: null, off: 'resume-over-cap' };
   return { advisor, off: null };
 }
@@ -435,7 +438,8 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   let res = launch();
   let retried = false;
   // A launch the CLI rejects for its advisor → relaunched ONCE without it, never twice.
-  if (adv.advisor && advisorOffOf(res.status, res.stderr) === 'rejected') {
+  const ranOf = (x) => !!parseStream(x.stdout || '').result;
+  if (adv.advisor && advisorOffOf(res.status, res.stderr, ranOf(res)) === 'rejected') {
     if (res.stderr) process.stderr.write(res.stderr);
     adv.advisor = null;
     adv.off = 'rejected';
@@ -443,7 +447,7 @@ export function main(argv = process.argv.slice(2), env = process.env) {
     cenv = childEnv(env, r.compactWindow, null);
     res = launch();
     retried = true;
-  } else if (adv.advisor && advisorOffOf(res.status, res.stderr) === 'below-rank') {
+  } else if (adv.advisor && advisorOffOf(res.status, res.stderr, ranOf(res)) === 'below-rank') {
     adv.off = 'below-rank';
   }
   rmSync(tmp, { recursive: true, force: true });
