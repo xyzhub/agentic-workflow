@@ -18,7 +18,7 @@ session rebuilds from._
 Status: active
 
 Estimate: 8 sessions
-Sessions used: 5
+Sessions used: 6
 Reviewer runs: 15
 
 _The budget lines above are read by the mission-budget hook every turn.
