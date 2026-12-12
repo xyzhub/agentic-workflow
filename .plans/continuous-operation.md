@@ -1379,6 +1379,14 @@ release (S5).
   a second round driver outside the daily cap, STOP file, round lock and
   tamper checks. A later streaming view is allowed; skipping the
   protections is not. The `Assumed` line above is settled by this.
+- 2026-12-12 (owner, locked, SUPERSEDES the "2. A" line above): "ccp was
+  meant to be an escape hatch for when a subscripton hit its rate limit, we
+  are wasting so much time and tokens on it, our efforts could go in better
+  places". `ccp run` is the attended API-key escape hatch, so it must keep
+  billing where `claude -p` bills; it stays OFF the runner core. S1b step 6
+  / AC-9's `headless.mjs` clause is reverted (S1b-fix restores
+  `headless.mjs` and `tools/headless-test.mjs` to 8df2f01); no further
+  `ccp` work in this mission. ckpt-s1b B1/B2 close by that revert.
 - 2026-12-12 (owner, locked: "1. A") — the AC-13 per-model-window
   amendment as fixed in adbc8f5 is accepted without a further plan-judge
   run after the second REVISE (all three blockers were in the
