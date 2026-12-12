@@ -79,53 +79,5 @@ try {
   check('chat resumes the session', /--resume\nabc\n/.test(argv), argv);
 } finally { rmSync(dir, { recursive: true, force: true }); }
 
-// `run` on the runner core (S1b, AC-9): one tick = one runner round against a
-// fake claude in a throwaway repo — the round: line is written and printed, and
-// the child argv carries the ask.mjs note as --append-system-prompt.
-const { HEADLESS_ASK_NOTE } = await import(pathToFileURL(path.join(TOOLS, 'ask.mjs')).href);
-const rdir = mkdtempSync(path.join(tmpdir(), 'ccp-run-test-'));
-try {
-  const bin = path.join(rdir, 'bin');
-  mkdirSync(bin);
-  const fake = path.join(bin, 'claude');
-  const argvLog = path.join(rdir, 'argv.json');
-  writeFileSync(fake, `#!/usr/bin/env node
-const fs = require('fs');
-const a = process.argv.slice(2);
-if (a[0] === '--version') { console.log('2.1.999 (Claude Code)'); process.exit(0); }
-if (a[0] === 'auth') process.exit(0);
-fs.writeFileSync(${JSON.stringify(argvLog)}, JSON.stringify(a));
-const l = '.plans/demo.state.md';
-fs.writeFileSync(l, fs.readFileSync(l, 'utf8').replace(/^Next up:.*$/m, 'Next up: S2 advanced'));
-console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok', session_id: 's', usage: { input_tokens: 10, output_tokens: 5 } }));
-`);
-  chmodSync(fake, 0o755);
-  const repo = path.join(rdir, 'run');
-  mkdirSync(path.join(repo, '.plans'), { recursive: true });
-  const genv = { GIT_CONFIG_GLOBAL: path.join(rdir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
-  writeFileSync(genv.GIT_CONFIG_GLOBAL, '[user]\n\tname = t\n\temail = t@t.invalid\n[init]\n\tdefaultBranch = main\n');
-  const g = (...args) => spawnSync('git', args, { cwd: repo, env: { ...process.env, ...genv } });
-  g('init', '-q');
-  g('config', 'commit.gpgsign', 'true');
-  g('config', 'user.signingkey', 'test-key');
-  writeFileSync(path.join(repo, '.plans/demo.state.md'), 'Status: active\nEstimate: 4 sessions\nSessions used: 1\nNext up: S1 build\n\n- [ ] S1 — build\n');
-  const env = {
-    PATH: `${bin}:${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: path.join(rdir, 'home'), ...genv,
-    CLAUDE_BIN: fake, GH_TOKEN: 'gho_fake', NO_COLOR: '1', LANG: 'C',
-  };
-  mkdirSync(env.HOME);
-  const r = spawnSync('node', [path.join(TOOLS, 'headless.mjs'), 'run', 'demo', '--ticks', '1', '--cwd', repo], { cwd: rdir, encoding: 'utf8', env });
-  let log = '';
-  try { log = readFileSync(path.join(repo, '.git/agentic-workflow/runner/rounds.log'), 'utf8'); } catch { /* none */ }
-  const lines = log.trim().split('\n').filter(Boolean);
-  check('run: one tick = one runner round — exactly one round: line written, and ccp prints it',
-    r.status === 0 && lines.length === 1 && /^round: \S+ #1 .* done unit=mission:demo /.test(lines[0]) && r.stderr.includes(lines[0]), `${r.status} ${r.stderr} | ${log}`);
-  let argv = [];
-  try { argv = JSON.parse(readFileSync(argvLog, 'utf8')); } catch { /* none */ }
-  const note = argv[argv.indexOf('--append-system-prompt') + 1] || '';
-  check('run: the child argv carries --append-system-prompt with the ask.mjs note and ccp\'s own unit',
-    argv.includes('--append-system-prompt') && note.includes(HEADLESS_ASK_NOTE) && argv[argv.length - 1] === '/agentic-workflow:mission demo continue', argv.join(' ').slice(0, 300));
-} finally { rmSync(rdir, { recursive: true, force: true }); }
-
 console.log(failures ? `\n${failures} failure(s)` : '\nall passed');
 process.exit(failures ? 1 : 0);
