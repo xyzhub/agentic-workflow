@@ -826,14 +826,16 @@ shipped. APPROVE → `[x]`, `Next up: S2`.
   (`:220`); the threshold is window − 33,000 (`:225`).
 - **Suits**: `backend` (bash hooks + hook-test, four command files, one
   template rule; the probe record decides two texts). Runtime: `claude`.
-- **Reads** (≈ 1,465 lines — recounted 2026-11-13; AC-11's 2026-11-13
+- **Reads** (≈ 1,483 lines — recounted 2026-12-12; AC-11's 2026-11-13
   amendment only summarises Do 1–4 and 6 — skip it in the master plan):
   1. Brief 60–78 + 163–208 + the P0 probe record 217–225 ≈ 75; master plan
-     Task 3 (with the three 2026-11-12 amendments) + AC-28 in Task 7 +
+     Task 3 (with the three 2026-11-12 amendments and AC-13's 2026-12-12
+     amendment, ≈ 28 lines) + AC-28 in Task 7 +
      Value sourcing AC-10..AC-16, AC-28 + Locked decisions (the D3-B,
-     ask-audit and probe-record lines) ≈ 260.
-  2. Memos 244–292 (D3), 454–521 (D7-B incl. "Gap found" and "How it is
-     set" — its band numbers are superseded by AC-28) ≈ 118.
+     ask-audit and probe-record lines) ≈ 288.
+  2. Memos 244–292 (D3), 454–459 + 499–521 (D7 head, "How it is set",
+     "Gap found" — options A/B text skipped; its band numbers are
+     superseded by AC-28, its precedence by AC-13 2026-12-12) ≈ 79.
   3. Journeys 76–95 (J2 table), 97–114 (J3 table) ≈ 40.
   4. `node <plugin>/tools/runner.mjs --help` (the header, ≈ 70 lines) — the
      exit codes `run.md` reacts to, and the `begin` entry (its JSON:
@@ -844,13 +846,14 @@ shipped. APPROVE → `[x]`, `Next up: S2`.
      ports to bash) ≈ 16 and the `begin` return 580–584 ≈ 5.
   5. `<plugin>/hooks/lib/handoff-gate.sh` whole (131);
      `<plugin>/hooks/lib/handoff-lib.sh` 1–50 (contract header), 70–79,
-     180–209 ≈ 90; `<plugin>/hooks/lib/compact-resume.sh` 1–30 + 240–254
+     167–209 (`hl_tokens` → `hl_band`) ≈ 103; `<plugin>/hooks/lib/compact-resume.sh` 1–30 + 240–254
      ≈ 45 (`pre-compact.sh` is not read and not edited);
      `<plugin>/hooks/lib/handoff-budget.sh` 12–18 (the comment that states
      the old rule) ≈ 7; `<plugin>/hooks/hooks.json` 40–46 (the
      handoff-budget description, "1000000 × 95%") + 116–126 (gate
      description) ≈ 18.
-  6. `tools/hook-test.mjs` 30–70 (`runHook` `:67`), 2246–2270 (AC-3 block
+  6. `tools/hook-test.mjs` 30–70 (`runHook` `:67`), 100–115 (its env,
+     `:112` — the HOME pin) ≈ 16, 2246–2270 (AC-3 block
      head — fixture shape for an urgent transcript), 2383–2406 (band cases
      — re-pinned by AC-28), 2542–2557 (the child-silence block — the new
      block goes after it, before `:2557`, never inside a `withDir`) ≈ 80;
@@ -892,20 +895,25 @@ shipped. APPROVE → `[x]`, `Next up: S2`.
      round can delete the lock and turn this leg off for itself — the
      variable is still set in every child the runner spawns, and S1b's
      carry-in makes a missing lock at `record` a `30 state-tampered`, so
-     it is caught, not prevented; (b) the lock leg is NOT scoped to the
+     it is caught, not prevented — except a delete-and-restore before
+     `record`, which this check cannot see; the impact stays bounded
+     because the round's own session still carries the variable; (b) the lock leg is NOT scoped to the
      round's process tree: while a round is live EVERY session of the
      repo (all worktrees share the git common dir) is unattended.
      constants `:70–71`: `HL_DEFAULT_PCT=95` → `HL_DEFAULT_RESERVE=33000`
      (comment cites the 2026-11-09 observation, brief `:225`);
      `hl_threshold` (`:180–186`) = effective window − reserve, where the
-     window follows the AC-13 precedence as amended 2026-12-12 (env →
-     per settings file, project `.claude/settings.json` then user
-     `~/.claude/settings.json`: `env` key → `.modelSettings[$model]
-     .autoCompactWindow` → `.autoCompactWindow` → `HL_DEFAULT_WINDOW`;
-     `jq -r`; any non-numeric, or a value ≤ the reserve → next source;
-     `$model` = SessionStart input `model`, saved to
-     `$HL_DIR/state/$SID.model`, none saved → skip the modelSettings step;
-     + the four AC-13 2026-12-12 hook-tests, ≈ +40 lines of read budget); a valid `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`
+     window follows the AC-13 precedence as amended 2026-12-12, ordered
+     by key across both files (env var → `.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW`
+     project then user `~/.claude/settings.json` → `.modelSettings[$model]
+     .autoCompactWindow` project then user → `.autoCompactWindow` project
+     then user → `HL_DEFAULT_WINDOW`; `jq -r`; any non-numeric, or a value
+     ≤ the reserve → next source); `$model` from new `hl_model` = the
+     `.message.model` of the last main-chain assistant transcript line (the
+     same tail-and-jq pass as `hl_tokens` `:167–178`; `hl_threshold` gains
+     the transcript path as its argument, every caller passes the one it
+     already holds); no model → skip the two `modelSettings` steps; no new
+     hook, no `hooks.json` edit; a valid `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`
      still gives `window × pct / 100` (`:181–183`, unchanged); the 70 / 85
      band constants and `hl_band` (`:191–209`) are untouched; header
      comment `:28–31` updated. The other places that state the old rule
@@ -948,8 +956,15 @@ shipped. APPROVE → `[x]`, `Next up: S2`.
      (`classify`'s default). Runner harness: four cases (marker via
      `round`, marker via `classify`, `hook_stopped` via `classify`, marker
      + a `daily.json` edit → `30` not `21`).
-  4. **`tools/hook-test.mjs`** — new block after the child-silence block
-     (`:2542–2556`), before `:2557`,
+  4. **`tools/hook-test.mjs`** — first, `runHook`'s env (`:112`) gains
+     `HOME: <harness dir>` (an empty `.claude/` unless a case writes
+     `settings.json` there), so no case reads the operator's real
+     `~/.claude/settings.json` (it carries `modelSettings` on this machine);
+     re-run the whole suite after that one-line change before adding cases.
+     Then the new block after the child-silence block
+     (`:2542–2556`), before `:2557`, adds the AC-13 2026-12-12 cases
+     (transcript fixture lines carry `"model":"claude-opus-5-5"`; one case
+     drops the field),
      `// ── continuous-operation S2: unattended gate, effective window ──`:
      unattended urgent block → last stderr line is the `unattended=1 — …`
      line; unattended 6th block → the marker file exists, exit 2, stdout
@@ -1047,8 +1062,8 @@ shipped. APPROVE → `[x]`, `Next up: S2`.
   - `claude --plugin-dir <plugin>` loads and `/agentic-workflow:run status`
     prints the runner's status line (or report skipped with the reason).
   - Catalog: none.
-- **Read budget**: ≈ 1,465 lines (brief/plan 335 · memos 118 · journeys
-  40 · runner 151 · hooks 271 · hook-test 91 · commands 258 · WORKFLOW 61 ·
+- **Read budget**: ≈ 1,483 lines (brief/plan 363 · memos 79 · journeys
+  40 · runner 151 · hooks 284 · hook-test 107 · commands 258 · WORKFLOW 61 ·
   lint + lint-test 88 · the rest ≈ 48) — near the limit; read nothing unlisted.
   The order of work if time runs short: steps 1–4 (hooks + tests, the
   mission's core) → 6 (`run.md`) → 5, 7 → 8. If step 8's 15 pointers cannot
@@ -1231,12 +1246,12 @@ docs; the harness never touches this repo's own git dir. APPROVE → `[x]`,
      `closed-expired`, a new gate) ≈ 30; gate-delegation record 67–84
      (Part 1) ≈ 18; master plan, by line (the `Amended 2026-11-13`
      paragraphs between these ranges are NOT read — this brief is their
-     full text): Task 5 464–491, 516–537, 542–555, 564–580, 586–601
-     (AC-19..AC-23) ≈ 97; AC-36 839–860 ≈ 22; **AC-42 970–1015** ≈ 46;
-     Value sourcing rows 1089–1107, 1110–1114, 1134–1136, 1144–1145,
-     1151–1152 ≈ 31; Locked decisions 1216–1220 (the one refusing hook),
-     1273–1290 (gate delegation, no local answer path, contract frozen
-     last), 1323–1344 (the assumed names, the Telegram facts, the lock
+     full text): Task 5 492–519, 544–565, 570–583, 592–608, 614–629
+     (AC-19..AC-23) ≈ 97; AC-36 867–888 ≈ 22; **AC-42 998–1043** ≈ 46;
+     Value sourcing rows 1117–1135, 1138–1142, 1162–1164, 1172–1173,
+     1179–1180 ≈ 31; Locked decisions 1244–1248 (the one refusing hook),
+     1301–1318 (gate delegation, no local answer path, contract frozen
+     last), 1351–1372 (the assumed names, the Telegram facts, the lock
      scope) ≈ 45 — ≈ 241.
   2. Memos 338–366 (D5 core + the L2 reading), 368–372 (option A), 393–398
      (files), 642–662 (counsel 1) ≈ 70.
