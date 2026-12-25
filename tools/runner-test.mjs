@@ -556,8 +556,9 @@ try {
       const sj = shapeOk('schema: classify --advisor-off rejected validates', second.out, 'classify');
       writeFileSync(path.join(TMP, 'adv-c6.json'), second.out);
       const rec6 = run(d6, ['record', '--round', String(b6.round), '--from', path.join(TMP, 'adv-c6.json'), '--digest', b6.state_digest]);
+      // Exact code (ckpt-s1b F3): 22 — nothing advances this fixture's ledger.
       check('advisor split path: rejected → relaunch → classify --advisor-off rejected → record writes adv=off(rejected), not adv=fable (A1)',
-        first.advisor_off === 'rejected' && bare.advisor_off === null && bad6.code === 1 && sj && sj.advisor_off === 'rejected' && rec6.code !== 30
+        first.advisor_off === 'rejected' && bare.advisor_off === null && bad6.code === 1 && sj && sj.advisor_off === 'rejected' && rec6.code === 22 && second.out.includes('"outcome":"no-progress"')
         && / adv=off\(rejected\)$/.test(lastLine(d6)), `${rec6.code} ${second.out} | ${lastLine(d6)}`);
     }
     // round: the rejection relaunches ONCE without the advisor, never twice.
