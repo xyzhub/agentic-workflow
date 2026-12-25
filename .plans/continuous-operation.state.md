@@ -235,4 +235,4 @@ S1; OQ-10 before S1b; the rest of OQ-8 and OQ-9 before S4._
 
 - 2026-10-27 planned: trio authored from `docs/product/decisions/2026-10-27-continuous-operation-brief.md` (L1–L5 + the Source-of-truth and Docs-vs-code principles; L3 as refined: per-client subscription, NO account check, no API key) + memos D1-A/D2/D3-B/D4-C/D5-A/D6-A/D7-B as far as L1 allows + the EGM borrows + counsel; mode `phases`, Estimate 6 (owner lock; checkpoints inside sessions), build branch `feat/continuous-operation`, version 1.70.0; OQ-1..5 to the owner before S0; S1 gated on OB-32 fired (S0).
 
-Next up: S3 running (session 9; backend on Opus) → ckpt-s3 → S4 (F1, A1 jq preflight) → S4b (F2 before contract freeze) → S5 (+ ckpt-s2 run.md advisories 1/3/4). Projected 12 vs Estimate 8; overrun stop at 12 — no room for a corrective.
+Next up: BLOCKED on push: token needs GitHub workflow scope (fidelity-model.yml). Then confirm lint green on ebe2c14 → S4 (session 10; F1, A1 jq preflight) → S4b (F2 before contract freeze) → S5 (+ ckpt-s2 run.md advisories 1/3/4, ckpt-s3 advisories 1/2/4/6). Projected 12 vs Estimate 8; overrun stop at 12 — no room for a corrective.
