@@ -145,6 +145,8 @@ S1; OQ-10 before S1b; the rest of OQ-8 and OQ-9 before S4._
 
 ## Handoff log (newest first)
 
+- 2026-12-25 2026-12-26 S3 built (backend, Opus): 0762bab, ebe2c14. AC-17 met; AC-18 met structurally (model job dispatch-only, never run). Six red cases fail on their named fields; paths (a)/(b) green. Gates: lint clean, lint-test 109, hook-test 411, runner-test 146, headless pass, fidelity-test 38. ckpt-s3 (Fable) spawned on 501325c..ebe2c14.
+
 - 2026-12-25 2026-12-26 ckpt-s2 narrow re-review (Fable) APPROVE on 447ad08..3ec3920: B1 closed (gated-parent text matches handoff-gate.sh:116-117 allowlist; parent's marker inert for the round), round --max gone, A2/A6 confirmed. Gates: lint clean, lint-test 109, hook-test 411, runner-test 146, headless 12, CI green. Scorecard: Security 3 · Arch 2 · DX 2. Stale round --max plan text fixed by orchestrator. Advisory backlog → S5 run.md polish: (1) a '40 busy' after wait --max 540 is not STOP — repeat wait while status shows a live lock; (3) Gated parent: ignore the gate's /handoff hint; (4) 'first denial' holds across later wakes. Not verified live: gated parent past urgent band.
 
 - 2026-12-25 2026-12-26 S2-fix built: 94beed3 (run.md gated parent ends + prints stop/pause/resume, round --max dropped, Deviations 'charged N tokens', ≤5/6 stderr text). Gates: lint clean, lint-test 109, hook-test 411, runner-test 146, headless pass. Master :306 wording synced. ckpt-s2 narrow re-review (Fable) spawned on 447ad08..HEAD.
