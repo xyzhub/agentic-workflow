@@ -279,6 +279,15 @@ try {
     const rj = resultJson(stream);
     check('result-json: reads the last result event (fenced JSON) and sees the compact boundary', rj.compacted && rj.error === null && score(SEED, rj.value).exact === 'pass', JSON.stringify(rj).slice(0, 200));
     check('result-json: a run without a result event is an error, not an empty pass', resultJson('{"type":"system"}').error !== null);
+    check('score: a judge reply that scores nothing (wrong shape) fails, never passes', !score(SEED, good, { rubric: RUBRIC, judge: {} }).pass);
+    const allYes = { claims: Object.fromEntries([['goal', RUBRIC.goal], ...Object.entries(RUBRIC.decisions), ...Object.entries(RUBRIC.questions)].map(([k, v]) => [k, v.map(() => true)])) };
+    check('score: a judge that finds every claim → semantic pass', score(SEED, good, { rubric: RUBRIC, judge: allYes }).semantic === 'pass');
+    const rs = path.join(TMP, 'restatement.json');
+    writeFileSync(rs, JSON.stringify(bad));
+    const sc = spawnSync(process.execPath, [FIDELITY, 'score', path.join(FIX, 'seed.json'), rs], { encoding: 'utf8' });
+    writeFileSync(rs, JSON.stringify(good));
+    const sg = spawnSync(process.execPath, [FIDELITY, 'score', path.join(FIX, 'seed.json'), rs], { encoding: 'utf8' });
+    check('fidelity.mjs score (CLI) exits 1 on an invented id, 0 on the faithful restatement', sc.status === 1 && sg.status === 0, `${sc.status} ${sg.status} ${sc.stderr}${sg.stderr}`);
     const judgeNo = { claims: { goal: [true, true, false] } };
     check('score: a judge verdict with an absent claim fails the semantic pass', score(SEED, good, { rubric: RUBRIC, judge: judgeNo }).semantic === 'fail');
   }

@@ -256,8 +256,10 @@ export function score(seed, restatement, { rubric = null, judge = null } = {}) {
       });
     }
   }
-  const semantic = !claims.length || claims.every((c) => c.verdict === 'unscored') ? 'unscored'
-    : claims.every((c) => c.verdict === 'present') ? 'pass' : 'fail';
+  // Without a judge every claim is `unscored`. With one, a claim it left
+  // unscored (wrong shape, missing key) is a fail — never a silent pass.
+  const semantic = !judge ? 'unscored'
+    : claims.length && claims.every((c) => c.verdict === 'present') ? 'pass' : 'fail';
   const exactOk = passed(exactReport);
   return { pass: exactOk && semantic !== 'fail', exact: exactOk ? 'pass' : 'fail', semantic, report: exactReport, claims };
 }

@@ -56,7 +56,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$OUT"
-          node "$T" restate-prompt "$F/handoff.md" "$F/ledger.state.md" > "$OUT/restate-prompt.txt"
+          # --docs: list only the product docs that exist (the fixture has none).
+          node "$T" restate-prompt "$F/handoff.md" "$F/ledger.state.md" --docs "$F" > "$OUT/restate-prompt.txt"
           if [ "${{ matrix.path }}" = compaction ]; then
             # (a) filler reads until the 100k window compacts (≈ 67k tokens:
             # window − 33k, OB-32), THEN the restatement.
@@ -70,12 +71,14 @@ jobs:
             } > "$OUT/prompt.txt"
             export CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000
             REQUIRE=--require-compact
+            WINDOW="--autocompact 100000"
           else
             # (b) a fresh process with the same restate prompt.
             cp "$OUT/restate-prompt.txt" "$OUT/prompt.txt"
             REQUIRE=
+            WINDOW=
           fi
-          claude -p --model haiku --max-turns 150 --allowedTools Read Glob Grep \
+          claude -p --model haiku $WINDOW --max-turns 150 --allowedTools Read Glob Grep \
             --output-format stream-json --verbose "$(cat "$OUT/prompt.txt")" > "$OUT/restate.jsonl"
           node "$T" result-json "$OUT/restate.jsonl" $REQUIRE > "$OUT/restatement.json"
       - name: judge + score (${{ matrix.path }})
