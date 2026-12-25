@@ -12,8 +12,8 @@
 #
 # Signal (precompact-handoff AC-4, v1.68.0) — hl_band in handoff-lib.sh:
 #   - TOKENS when readable: the last non-sidechain assistant `usage` in the
-#     transcript tail, against the auto-compact point (CLAUDE_CODE_AUTO_COMPACT_WINDOW
-#     × CLAUDE_AUTOCOMPACT_PCT_OVERRIDE, else the lib's named defaults); advisory
+#     transcript tail, against the auto-compact point (hl_threshold: the effective
+#     window − HL_DEFAULT_RESERVE, or × CLAUDE_AUTOCOMPACT_PCT_OVERRIDE); advisory
 #     ≥70 %, urgent ≥85 %. The token nudge names tokens and the percentage.
 #   - BYTES otherwise (no jq, no usage line, shape drift): the byte bands below and
 #     the two original nudge texts, byte-identical.
@@ -97,7 +97,7 @@ fi
 # Silencer 3 — the handoff already postdates the band crossing (see header).
 SID=$(printf '%s' "$SESSION_ID" | tr -c 'A-Za-z0-9._-' '_')
 if [ "$UNIT" = tokens ]; then
-  hl_paths && hl_state_init && hl_fresh "$SID" "$SIZE" tokens && exit 0
+  hl_paths && hl_state_init && hl_fresh "$SID" "$SIZE" tokens "$TRANSCRIPT" && exit 0
 else
   HANDOFF=docs/product/session-handoff.md
   if [ -f "$HANDOFF" ] && [ "$HANDOFF" -nt "$TRANSCRIPT" ]; then exit 0; fi
@@ -118,7 +118,7 @@ fi
 # The nudge: ≤3 lines per band (OQ4 cap), fixed text + numeric counts — no
 # untrusted value is interpolated, and stdout here is context, never code.
 if [ "$UNIT" = tokens ]; then
-  THR=$(hl_threshold)
+  THR=$(hl_threshold "$TRANSCRIPT")
   if [ "$BAND" = urgent ]; then
     echo "🚨 Handoff budget URGENT — context at ${SIZE} tokens, past ${HL_URGENT_PCT}% of the ${THR}-token auto-compact point."
     echo "Run /agentic-workflow:handoff NOW — inside a git repo the handoff gate refuses other tool calls until this session writes it."

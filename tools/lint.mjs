@@ -20,7 +20,7 @@ const KNOWN_TOOLS = new Set([
   'Artifact',
 ]);
 // Slash commands that are Claude Code built-ins, not shipped by this plugin.
-const EXTERNAL_COMMANDS = new Set(['plugin', 'loop', 'clear', 'compact']);
+const EXTERNAL_COMMANDS = new Set(['plugin', 'loop', 'clear', 'compact', 'autocompact']);
 
 const findings = [];
 const rel = (p) => path.relative(ROOT, p);
@@ -1190,6 +1190,11 @@ const RULES = {
     la: 'Ceremony skip',
     name: /ceremony-skip|effective .*cell/i,
     mechanics: [/exactly one/i, /Deviations line/i, /any other cell runs/i, /no §?10\.2 row runs/i],
+  },
+  'unattended-ask': {
+    la: '§6.2 unattended-ask',
+    name: /unattended-ask|AGENTIC_WORKFLOW_UNATTENDED/,
+    mechanics: [/\bwait on a human\s+in-session/i, /\bround\s+ENDS\b/i, /next\s+round\s+reads\s+the\s+answer/i, /interactive\s+setup/i, /never\s+run\s+unattended/i],
   },
 };
 

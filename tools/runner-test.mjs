@@ -113,6 +113,13 @@ switch (sc) {
   case 'apikey': out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'Invalid API key · Fix external API key', session_id: 'sess-1' }); process.exit(1);
   case 'auth-neg': advance(); ok({ result: 'fixed the 401 authentication bug; not logged in path covered' }); break;
   case 'hook': advance(); ok({ terminal_reason: 'hook_stopped' }); break;
+  case 'gatestop': case 'gatestop-tamper': { // the handoff gate's marker for this session, then hang (the runner must end us)
+    const st = require('path').join(require('path').dirname(e.FAKE_HANDOFF), 'state');
+    fs.mkdirSync(st, { recursive: true });
+    if (sc === 'gatestop-tamper') fs.writeFileSync(e.FAKE_TAMPER_FILE, e.FAKE_TAMPER_TEXT || '{}');
+    fs.writeFileSync(require('path').join(st, 'sess-1.gate-stop'), '1 900000 tokens\\n');
+    setTimeout(() => ok(), 60000); break;
+  }
   case 'gate': fs.appendFileSync(require('path').join(process.cwd(), '.plans/pending-gates.md'), '- [ ] G-1 merge PR #12 — open\\n'); ok(); break;
   case 'mu': advance(); ok({ modelUsage: { 'claude-sonnet-5-5': { inputTokens: 6, outputTokens: 500, cacheReadInputTokens: 2000, cacheCreationInputTokens: 1000 }, 'claude-fable-5-2': { inputTokens: 100000, outputTokens: 1000, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } } }); break;
   case 'budget': advance(); out({ type: 'result', subtype: 'error_max_budget_usd', is_error: true, session_id: 'sess-1', usage }); break;
@@ -444,6 +451,63 @@ try {
     check('classify: the same text on a succeeded turn is never 75', ok.code !== 75, JSON.stringify(ok));
     const hs = R.classify(d, { round: b.round, eventsPath: writeEv(d, { type: 'result', subtype: 'success' }, { type: 'result', subtype: 'error_during_execution', terminal_reason: 'hook_stopped' }) });
     check('classify: the handoff stop keys on the LAST result terminal_reason, not subtype (non-success + hook_stopped → 21)', hs.code === 21, JSON.stringify(hs));
+  }
+
+  // ── handoff gate stop → 21 (S2, AC-11 as amended; G3) ───────────────────
+  {
+    const DEV_LEDGER = `${LEDGER()}\n## Deviations\n\n- 2026-01-01 (owner) — an earlier line\n\n## Notes\n\nx\n`;
+    // (1) marker via round: the child writes <handoff dir>/state/sess-1.gate-stop and hangs.
+    const d = mkRepo({ ledger: DEV_LEDGER });
+    const t0 = Date.now();
+    const r = run(d, ['round'], { FAKE_SCENARIO: 'gatestop' });
+    const secs = (Date.now() - t0) / 1000;
+    const led = read(ledgerOf(d));
+    check('gate-stop marker via round: the child is ended early (< 20 s of a 60 s hang) → 21, round line handoff-failed, charged the tick budget, one Deviations line inside the section',
+      r.code === 21 && secs < 20 && / handoff-failed unit=/.test(lastLine(d)) && / tokens=750000\/750000 /.test(lastLine(d))
+      && /## Deviations\n\n- 2026-01-01 \(owner\) — an earlier line\n- \d{4}-\d\d-\d\d \(runner, round #1\) — handoff-failed: agent did not write handoff at 750000 tokens; snapshot \S+\/snapshots\/sess-1\.md\n\n## Notes/.test(led),
+      `${r.code} ${secs}s ${lastLine(d)} | ${led}`);
+    // (2) marker via classify (split path): the same session's marker → 21.
+    const d2 = mkRepo({ ledger: DEV_LEDGER });
+    const b2 = JSON.parse(run(d2, ['begin', '--json', '--pid', String(process.pid)]).out);
+    writeFileSync(b2.events_path, [{ type: 'system', subtype: 'init', session_id: 'sess-9' }, { type: 'result', subtype: 'success', session_id: 'sess-9', usage: { input_tokens: 10 } }].map((x) => JSON.stringify(x)).join('\n'));
+    const other = R.classify(d2, { round: b2.round, eventsPath: b2.events_path });
+    mkdirSync(path.join(d2, '.git/agentic-workflow/state'), { recursive: true });
+    writeFileSync(path.join(d2, '.git/agentic-workflow/state/sess-9.gate-stop'), '1 1 tokens\n');
+    writeFileSync(path.join(d2, '.git/agentic-workflow/state/sess-OTHER.gate-stop'), '1 1 tokens\n');
+    const c2 = run(d2, ['classify', '--round', String(b2.round), '--events', b2.events_path, '--json']);
+    const cj2 = JSON.parse(c2.out);
+    check('gate-stop marker via classify: this session\'s marker → 21 handoff-failed (before it: not 21); another session\'s marker is ignored',
+      other.code !== 21 && cj2.code === 21 && cj2.outcome === 'handoff-failed' && cj2.session_id === 'sess-9', `${JSON.stringify(other)} ${c2.out}`);
+    // (3) hook_stopped via classify → 21, and record writes the line + exits 21.
+    const d3 = mkRepo({ ledger: DEV_LEDGER });
+    const b3 = JSON.parse(run(d3, ['begin', '--json', '--pid', String(process.pid)]).out);
+    writeFileSync(b3.events_path, JSON.stringify({ type: 'result', subtype: 'success', session_id: 'sess-3', terminal_reason: 'hook_stopped', usage: { input_tokens: 4000 } }));
+    const c3 = run(d3, ['classify', '--round', String(b3.round), '--events', b3.events_path, '--json']);
+    writeFileSync(path.join(TMP, 'hs-c3.json'), c3.out);
+    const r3 = run(d3, ['record', '--round', String(b3.round), '--from', path.join(TMP, 'hs-c3.json'), '--digest', b3.state_digest]);
+    check('hook_stopped via classify (split path) → 21; record exits 21, charges the reported 4000 tokens and writes the handoff-failed line',
+      JSON.parse(c3.out).code === 21 && r3.code === 21 && / tokens=4000\/750000 /.test(lastLine(d3)) && /handoff-failed: agent did not write handoff at 4000 tokens; snapshot \S+sess-3\.md/.test(read(ledgerOf(d3))),
+      `${c3.out} ${r3.code} ${r3.out}`);
+    // (4) a planted marker + a daily.json edit → 30 state-tampered, never 21; no ledger line.
+    const d4 = mkRepo({ ledger: DEV_LEDGER });
+    run(d4, ['round'], { FAKE_SCENARIO: 'done' }); age(d4);
+    const led4 = read(ledgerOf(d4));
+    const r4 = run(d4, ['round'], { FAKE_SCENARIO: 'gatestop-tamper', FAKE_TAMPER_FILE: path.join(SD(d4), 'daily.json'), FAKE_TAMPER_TEXT: '{}' });
+    check('gate-stop marker + a daily.json edit → 30 state-tampered (not 21), no Deviations line written',
+      r4.code === 30 && /state-tampered daily\.json/.test(r4.out) && read(ledgerOf(d4)) === led4 && !/handoff-failed/.test(read(ledgerOf(d4))), `${r4.code} ${r4.out}`);
+    // J3 ladder: 1 → nothing, 2 in a row → warn alert, 3 → stop (30), next stays 30.
+    const d5 = mkRepo({ ledger: DEV_LEDGER });
+    const codes = [];
+    for (let i = 0; i < 3; i++) { codes.push(run(d5, ['round'], { FAKE_SCENARIO: 'hook', FAKE_NEXT: `S${i}` }).code); age(d5); }
+    const al = read(path.join(SD(d5), 'alerts.log')) || '';
+    check('handoff-failed ladder: rounds 1/2/3 → 21, 21 (+ "failed twice" alert), 30 (STOP handoff-failed); next → 30',
+      JSON.stringify(codes) === '[21,21,30]' && (al.match(/failed twice to write its handoff/g) || []).length === 1 && /^handoff-failed /.test(read(path.join(SD(d5), 'STOP')) || '')
+      && run(d5, ['next']).code === 30 && (read(ledgerOf(d5)).match(/handoff-failed: agent/g) || []).length === 3, `${codes} ${al}`);
+    // No section: the line is refused with an alert; the round is still recorded 21.
+    const d6 = mkRepo();
+    const r6 = run(d6, ['round'], { FAKE_SCENARIO: 'hook' });
+    check('handoff-failed with no ## Deviations section → still 21, ledger gains no line, an alert names the missing section',
+      r6.code === 21 && !/handoff-failed: agent/.test(read(ledgerOf(d6))) && /no "## Deviations" section/.test(read(path.join(SD(d6), 'alerts.log')) || ''), `${r6.code}`);
   }
 
   // ── advisor (AC-33; probe record 2026-12-12) ─────────────────────────────

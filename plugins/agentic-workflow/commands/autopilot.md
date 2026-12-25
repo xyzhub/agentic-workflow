@@ -32,14 +32,15 @@ recurringly (`/loop /autopilot continue`, or a scheduled agent), each tick
 advances one clean stage boundary, then ends — same rules. A `/loop` tick does
 NOT reset the context window: `/loop` is session-scoped, and ticks accrete in
 the same transcript, so the context discipline above still applies. Genuine
-fresh context requires `/clear`, a new session, or a scripted `claude -p`.
-What makes loop mode safe is that state lives in files: any tick can be run
+fresh context requires `/clear`, a new session, or a scripted `claude -p`;
+for fresh context per tick use `/agentic-workflow:run`. What makes loop mode safe is that state lives in files: any tick can be run
 from a fresh context without losing anything.
 
 ## 0. Get the flight plan (the only upfront ask)
 
 Before starting, collect the **bare minimum** from the human — ask all at once
-(via AskUserQuestion where available), accept "you decide" for any:
+(via AskUserQuestion where available), accept "you decide" for any
+(unattended: see §6.2 unattended-ask):
 
 - **Idea** — the one-liner (already in `$ARGUMENTS`; expand if thin).
 - **Guardrails** — budget ceiling for any paid services; risk tolerance
@@ -70,8 +71,8 @@ the ledger and is beaten on decisions only, with its running cost re-quoted
 every ~3 beats. Write the ledger and decision log at every merge and gate
 verdict as they happen, not at stage end. Design-quality tooling (impeccable,
 §0.2) runs at the checkpoint cadence, never as a per-turn feed — if the
-venture's own impeccable `Stop` hook is on, ask the owner to quiet it for the
-autonomous run (drop its `Stop` entry, or `IMPECCABLE_HOOK_DISABLED=1` — `IMPECCABLE_HOOK_QUIET` only mutes clean acks) or note in the decision log that
+venture's own impeccable `Stop` hook is on, ask the owner
+(see §6.2 unattended-ask) to quiet it for the autonomous run (drop its `Stop` entry, or `IMPECCABLE_HOOK_DISABLED=1` — `IMPECCABLE_HOOK_QUIET` only mutes clean acks) or note in the decision log that
 its hints are advisory and not worked.
 
 Record this as `docs/product/flight-plan.md`, from the bundled template

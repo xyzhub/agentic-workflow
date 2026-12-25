@@ -18,8 +18,8 @@ human chooses to run `/agentic-workflow:mission "<name>" phases`.
 
 ## 1. The interview (the only typing the human does)
 
-Ask via AskUserQuestion — **batched, 3–4 questions per round, two rounds
-max**, every question carrying smart candidate options drafted FROM the repo
+Ask via AskUserQuestion (see §6.2 unattended-ask) — **batched, 3–4 questions
+per round, two rounds max**, every question carrying smart candidate options drafted FROM the repo
 and the one-liner (the human picks or corrects; free-text always available):
 
 - **What & who** — what the feature does, who triggers it, the moment it
@@ -55,7 +55,7 @@ critical), strongest case against, one-page brief.
 ## 3. ONE approval moment
 
 Present a single consolidated decision package (AskUserQuestion; the owner
-channel gate when away, §12): the scope summary, each architect memo's
+channel gate when away, §12; see §6.2 unattended-ask): the scope summary, each architect memo's
 options as a pick-one question, the counsel brief attached, the priority and
 gate-policy recommendation. Every answer lands as a **dated locked decision**
 in the brief. This is the only gate — no drip-feed of questions before or

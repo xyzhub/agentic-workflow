@@ -143,6 +143,10 @@ The profile is load-bearing and written once — verify it still tells the truth
   local file's `_Written:` stamp vs the newest `snapshots/*.md` beside it (older
   → 🟡, missing → ℹ️). Disclose: snapshots hold prompt excerpts (redacted, 0600,
   never tracked).
+- **Compaction window**: the §10 row and `.claude/settings.json`
+  `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW` vs the window this session runs under
+  (`$CLAUDE_CODE_AUTO_COMPACT_WINDOW`, which `hl_threshold` reads first).
+  Mismatch → 🟡, fix once: restart the session, or type `/autocompact 200000`.
 
 ## 4. `fix` mode (explicit opt-in — mechanical, local, free repairs only)
 

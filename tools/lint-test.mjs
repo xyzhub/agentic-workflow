@@ -185,6 +185,9 @@ export const RULE_CASES = [
   // reviewer's fresh one-corrective paraphrase (no literal term) → caught.
   ['one-corrective paraphrase → restatement', ruleRestatement('A failed session is re-spawned once with a corrective note; a second failure escalates to the human.', RULES['one-corrective-retry']), true],
   // post-swap pointer (adaptive-ceremony S1): names the file, the tier column, no class words.
+  // continuous-operation S2: the canonical unattended-ask paragraph vs a pointer sentence.
+  ['unattended-ask canonical paragraph → restatement', ruleRestatement('Under `AGENTIC_WORKFLOW_UNATTENDED=1` no command may wait on a human in-session: `AskUserQuestion` is unavailable; a decision is opened with `ask.mjs ask`, recorded in the ledger, and the round ENDS; the next round reads the answer.', RULES['unattended-ask']), true],
+  ['unattended-ask pointer sentence → pass', ruleRestatement('Ask via AskUserQuestion where available (see §6.2 unattended-ask); record answers as dated locked decisions.', RULES['unattended-ask']), false],
   ['gate-classes pointer → pass', ruleRestatement('Fable for boundary-class reviews — the set lives in `templates/gate-classes.md` (§5 LA-5).', RULES['fable-boundary']), false],
 ];
 

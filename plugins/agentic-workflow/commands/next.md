@@ -78,7 +78,7 @@ _Owner-facing — write it under the `plain-report` skill (§6.0): the action or
 
 Unless the next action is a human-only gate (a merge, a deploy, a spend, a
 publish — those the human fires where they live), **offer to run the recommended
-command for them** (AskUserQuestion, default yes) and, on yes, invoke it via
+command for them** (AskUserQuestion, default yes; see §6.2 unattended-ask) and, on yes, invoke it via
 SlashCommand — so they never have to type or namespace it correctly. A no leaves
 them the printed command. This is what makes `/agentic-workflow:next` the one
 button worth remembering.

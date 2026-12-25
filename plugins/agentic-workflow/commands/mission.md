@@ -43,7 +43,8 @@ defects; three merges and a gate went unrecorded and a compaction erased them.
    with the remaining phases and what each buys, records the answer as a dated
    locked decision, and only then revises `Estimate:`.
    <!-- /rule-copy -->
-   Ask via AskUserQuestion / the owner channel (§12). Continuing silently is not
+   Ask via AskUserQuestion / the owner channel (§12); see §6.2 unattended-ask.
+   Continuing silently is not
    a neutral default; it spends the owner's money on a plan they approved under
    different numbers.
 4. **No standing agents (LA-5).** Every review, counsel, or supervision is a
@@ -125,8 +126,8 @@ source material — its decisions become locked decisions, not things to
 re-litigate. Then surface the master plan's **open questions** to the human and
 get decisions before executing — route the technical ones through the
 `architect` for an options memo first, so the human picks between digested
-options; ask via AskUserQuestion where available; record answers as dated locked
-decisions. In `plan` mode, stop here.
+options; ask via AskUserQuestion where available (see §6.2 unattended-ask);
+record answers as dated locked decisions. In `plan` mode, stop here.
 
 **`replan` mode** — re-evaluate an existing trio instead of executing: spawn the
 planner in re-evaluation mode. It reconciles the ledger against git reality,
@@ -177,7 +178,7 @@ Read `.plans/<mission>.state.md` → `Next up:`. For each pending brief:
    **once** on its preset row's `fallback` via the Agent tool — that IS the
    corrective retry; a second block surfaces.
    Status `deviation` (a dated locked decision blocks the brief) → the owner
-   directly (AskUserQuestion / §12), no corrective retry, no `Sessions used:`
+   directly (AskUserQuestion / §12; see §6.2 unattended-ask), no corrective retry, no `Sessions used:`
    increment; "build anyway" lands as an `Assumed` locked decision and
    the brief resumes.
 4. **Merge rule**: if a brief finished well under budget and the next brief is
@@ -303,7 +304,7 @@ loop tick, execute exactly ONE brief or checkpoint, update the ledger, and
 end; don't try to finish the mission in a tick. Each tick is a session for the
 budget (increment). A `/loop` tick does NOT reset context (ticks accrete in
 one transcript); fresh context needs `/clear`, a new session, or a scripted
-`claude -p`. **State lives in files**: any tick runs from fresh context and a
+`claude -p`; for fresh context per tick use `/agentic-workflow:run`. **State lives in files**: any tick runs from fresh context and a
 crashed tick loses nothing. The overrun STOP applies to loop ticks exactly as to
 interactive runs; 🛑 TICK BUDGET ends the tick with no new brief (§5 Loop mode).
 YOU write `Tick tokens:`/`Mission budget:` after each brief from the Agent

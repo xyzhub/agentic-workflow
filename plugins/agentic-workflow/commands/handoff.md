@@ -59,13 +59,15 @@ When a mission is active, its `.plans/<mission>.state.md` ledger is the richer
 record — update THAT and keep this snapshot light, pointing at it. Do not copy
 file contents into the manifest; a reader follows the pointers on demand.
 
-## Then — signal the fresh start (the human fires)
+## Then — keep working (managed)
 
-Tell the human plainly: context is filling, the handoff is written, and the
-clean move is to **start a fresh session** (`/clear` or a new run) and say
-"resume" — a new agent will read the manifest and continue. A fresh agent at low
-context is sharper than a tired one near the limit; a clean re-read beats a
-lossy summary. Only the human opens a new session — you prepare, they fire.
+Tell the human in one line: handoff written; keep working — compaction will
+carry it (the pre-compact snapshot + compact-resume re-read it verbatim);
+`/clear` is an option they may choose, not a request. At the advisory band act
+on it yourself instead of waiting: `📝 Writing my handoff now (context at
+612k); keep going, I'll pick the work back up.` — then run this command and
+continue the work. Unattended (a runner round): write it, update the ledger,
+then END the round; a fresh process continues.
 
 ## `resume` — continue from a handoff
 
@@ -77,5 +79,4 @@ are the memory. (`/agentic-workflow:start` also loads this manifest when present
 
 ## Output
 
-Confirm the manifest was written (path), the single **Next** action it records,
-and — in default mode — the one-line instruction to start fresh and resume.
+Confirm the manifest was written (path) and the single **Next** action it records.

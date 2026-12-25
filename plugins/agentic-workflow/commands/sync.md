@@ -110,6 +110,10 @@ edit, never a rewrite of project prose:
   confirm`); then run `attribution.mjs apply` on EVERY sync, so a hand-edited
   row reaches `.claude/settings.json` (exit 2 or a refused prompt → report
   "settings not written").
+- **Compaction window** — a missing row: set `.claude/settings.json`
+  `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW` to `"200000"` only when the key is
+  absent (an existing value is adopted and reported, never overwritten; every
+  other key kept), then write the row from the value in effect.
 - **Active ledgers** (`.plans/*.state.md` with an open `[ ]`/`[~]` beat) —
   add `Estimate: N sessions` and `Sessions used: k` to the header when
   missing: `k` = the count of `[x]` session rows so far; `N` = `k` + the open

@@ -20,7 +20,7 @@ exactly (never ask for or echo a token; it lives in the human's env or an
 uncommitted `.env`; verify by USE, not by printing). One step at a time, verify
 each, never proceed past a failure.
 
-- Pick the channel (AskUserQuestion if not in `$ARGUMENTS`): X, LinkedIn,
+- Pick the channel (AskUserQuestion if not in `$ARGUMENTS`; see §6.2 unattended-ask): X, LinkedIn,
   Mastodon, Bluesky, dev.to, Medium, Hashnode, mailing list
   (Buttondown/Mailchimp/ConvertKit), or own-site/RSS (PR-based, no secret).
 - Walk the human through creating the API token/app; have them put it in their
@@ -53,7 +53,7 @@ report). Nothing is posted; items wait at `draft` until approved.
 ## `approve <id>` — pin exactly what you approve
 
 Run `publish-gate.mjs stamp`, then show the `### <id>` body verbatim and ask
-(AskUserQuestion) whether to approve THIS text. On yes, run
+(AskUserQuestion; see §6.2 unattended-ask) whether to approve THIS text. On yes, run
 `publish-gate.mjs approve <id>`: it records `approved-for: <sha8>@<epoch>` and
 an `approved` event in `docs/product/launch/publish-claims.jsonl`, and prints
 the body it pinned. An edit after approval un-approves the item (epoch +1, back
@@ -72,7 +72,7 @@ week. Read-only.
 The fire step. Read the §10 **Publish policy** FIRST and obey it:
 
 - **`human-only`** (default): only proceed when a human is running this. Show the
-  approved + due items for explicit confirmation (AskUserQuestion), then post
+  approved + due items for explicit confirmation (AskUserQuestion; see §6.2 unattended-ask), then post
   each via its channel connector.
 - **`may-publish (delegated <date>, …)`**: post only `approved` + due +
   **organic** items **within the scope** (channels, rate limit). This is the

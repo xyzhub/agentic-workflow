@@ -159,6 +159,21 @@ export function handoffPath(cwd) {
   return path.join(xdg, 'agentic-workflow', path.basename(path.resolve(cwd)) || 'root', 'session-handoff.md');
 }
 
+// The handoff gate's per-session files (hooks/lib/handoff-lib.sh): markers in
+// <handoff dir>/state, snapshots in <handoff dir>/snapshots, keyed by the
+// session id sanitised like hl_sid. Keyed by THIS child's session id only —
+// never a glob: while a round holds the lock every session of the repo is
+// unattended and may write its own marker.
+export const hlSid = (sid) => String(sid || '').replace(/[^A-Za-z0-9._-]/g, '_');
+export function gateStopPath(cwd, sid) { return sid ? path.join(path.dirname(handoffPath(cwd)), 'state', `${hlSid(sid)}.gate-stop`) : null; }
+export function snapshotPath(cwd, sid) { return path.join(path.dirname(handoffPath(cwd)), 'snapshots', `${sid ? hlSid(sid) : 'unknown'}.md`); }
+// A marker counts only when written during this round (mtime at second precision).
+export function gateStopped(cwd, sid, sinceMs) {
+  const p = gateStopPath(cwd, sid);
+  if (!p) return false;
+  try { const st = statSync(p); return st.isFile() && st.mtimeMs >= Math.floor(sinceMs / 1000) * 1000; } catch { return false; }
+}
+
 export function readConfig(cwd) {
   const t = JSON.parse(readFileSync(CONFIG_TEMPLATE, 'utf8'));
   const own = readJson(path.join(cwd, '.claude/runner.json'), {});
@@ -284,7 +299,9 @@ export function backoffFor(history, cfg = { idle: { backoff_min: [5, 15, 60] } }
   const codes = Array.isArray(history) ? history : [];
   const last = codes[codes.length - 1];
   const run = (pred) => { let n = 0; for (let i = codes.length - 1; i >= 0 && pred(codes[i]); i--) n++; return n; };
-  if (last === undefined || last === 0 || last === 21) return { delay_s: 0, stop: null };
+  if (last === undefined || last === 0) return { delay_s: 0, stop: null };
+  // J3 ladder: 1 → nothing, 2 in a row → a warn alert (record), 3 → stop.
+  if (last === 21) return run((c) => c === 21) >= 3 ? { delay_s: 0, stop: 'handoff-failed' } : { delay_s: 0, stop: null };
   if (last === 1) {
     const n = run((c) => c === 1);
     return n >= 3 ? { delay_s: 0, stop: 'crash-loop' } : { delay_s: [30, 120, 480, 900][n - 1], stop: null };
@@ -468,7 +485,7 @@ export function roundLine(f) {
 // STOP reasons the runner writes itself (exit 30); any other reason is a kill/pause (40).
 // Daily-cap and the ledger budgets are NOT here: they re-check on every next
 // (the UTC rollover clears the cap) instead of writing STOP.
-const COUNTER_STOPS = ['crash-loop', 'no-progress', 'state-tampered', 'budget-stop'];
+const COUNTER_STOPS = ['crash-loop', 'no-progress', 'state-tampered', 'budget-stop', 'handoff-failed'];
 // Pure: first match wins.
 export function pickUnit(s) {
   const stop = (code, reason) => ({ code, unit: null, reason });
@@ -657,7 +674,10 @@ export function classify(cwd, { round, eventsPath, exitCode = null, stderrPath =
   const resultText = r && typeof r.result === 'string' ? r.result : '';
   // The one place classify reads subtype: 75 only when the turn did not succeed.
   if ((!r || r.subtype !== 'success') && AUTH_RE.test(`${stderr}\n${resultText}`)) return out(75, 'auth-expired', 'the child could not authenticate — run `claude /login`');
-  // The handoff stop keys on terminal_reason, never subtype (P0 probe (e)).
+  // The handoff stop: the gate's marker for THIS child's session (the child may
+  // have been ended before a result event, so this precedes the crashed check),
+  // or a LAST result with terminal_reason hook_stopped — never subtype (P0 probe (e)).
+  if (gateStopped(cwd, sessionId, b.start_ms)) return out(21, 'handoff-failed', 'the handoff gate ended the child without a handoff (gate-stop marker)');
   if (r && r.terminal_reason === 'hook_stopped') return out(21, 'handoff-failed', 'a hook stopped the child (terminal_reason hook_stopped)');
   if (!r) return out(1, 'crashed', `no result event (exit ${exitCode ?? '?'})`);
   // The two budget subtypes and any other failure (run-claude.mjs:428 precedent).
@@ -686,7 +706,33 @@ function commitCounters(cwd, sd, cfg, { line, tokens, code, now }) {
   const bo = readJson(bp, { codes: [], at: null });
   const codes = [...(bo.codes || []), code].slice(-20);
   write0600(bp, `${JSON.stringify({ codes, at: new Date(now).toISOString() })}\n`);
-  return { today: daily[today], backoff: backoffFor(codes, cfg) };
+  return { today: daily[today], backoff: backoffFor(codes, cfg), codes };
+}
+
+// Appends `handoff-failed: …` to the round's ledger `## Deviations` section
+// (temp + rename). No ledger or no such section → the line is refused (never a
+// new section) and an alert says so; the round is still recorded and charged.
+function handoffFailedLine(cwd, sd, cfg, { n, b, classified, now }) {
+  const snap = snapshotPath(cwd, classified.session_id);
+  const entry = redact(`- ${utcDate(now)} (runner, round #${n}) — handoff-failed: agent did not write handoff at ${classified.tokens} tokens; snapshot ${snap}`).replace(/[\r\n]+/g, ' ');
+  const rel = b.ledger && b.ledger.path;
+  const file = rel ? path.join(cwd, rel) : null;
+  let text = null;
+  try { if (file) text = readFileSync(file, 'utf8'); } catch { text = null; }
+  const h = text == null ? null : /^## Deviations[ \t]*$/m.exec(text);
+  if (!h) {
+    alert(sd, `⚠️ ${cfg.project}: round #${n} ended handoff-failed, but ${rel ? `${rel} has no "## Deviations" section` : 'no active ledger exists'} — the deviation line was not written.`, now);
+    return false;
+  }
+  const after = h.index + h[0].length;
+  const nx = /^## /m.exec(text.slice(after));
+  let end = nx ? after + nx.index : text.length;
+  while (end > after && /\s/.test(text[end - 1])) end--;
+  const out = `${text.slice(0, end)}\n${entry}\n${nx ? '\n' : ''}${text.slice(end).replace(/^\s+/, '')}`;
+  const tmp = `${file}.tmp.${process.pid}`;
+  writeFileSync(tmp, out);
+  renameSync(tmp, file);
+  return true;
 }
 
 // The only code ↔ outcome pairs classify can produce (AC-4 exit table).
@@ -763,6 +809,10 @@ export function record(cwd, { round, classified, digest, held = null, inProcess 
   if (!b) throw new UsageError(`no rounds/${n}.begin.json`);
   const after = b.ledger ? ledgerProbe(cwd, b.ledger.path) : null;
   const tick = cfg.budgets.tick_tokens;
+  // 21: the runner's ONLY ledger write — one Deviations line, built from
+  // runner-derived values only (an integer, a path it computes), decided after
+  // the re-hash above so a planted marker cannot turn a tampered round into 21.
+  if (classified.code === 21) handoffFailedLine(cwd, sd, cfg, { n, b, classified, now });
   const line = redact(roundLine({
     project: cfg.project, round: n, start_ms: b.start_ms, outcome: classified.outcome, unit: b.unit,
     tokens: classified.tokens, tick_budget: tick, next: after ? after.next_up : classified.reason,
@@ -772,11 +822,15 @@ export function record(cwd, { round, classified, digest, held = null, inProcess 
   const c = commitCounters(cwd, sd, cfg, { line, tokens: classified.tokens, code: classified.code, now });
   let stop;
   if (classified.code === 75) alertAuth(sd, cfg, now);
-  const why = { 'crash-loop': '3 crashed rounds in a row', 'no-progress': '2 rounds in a row made no progress', 'budget-stop': 'the round hit its turn or spend budget' };
+  const why = { 'crash-loop': '3 crashed rounds in a row', 'no-progress': '2 rounds in a row made no progress', 'budget-stop': 'the round hit its turn or spend budget', 'handoff-failed': '3 rounds in a row were ended by the handoff gate without a handoff' };
   stop = c.backoff.stop || (classified.code === 30 ? 'budget-stop' : null);
   if (stop) {
     writeStop(sd, stop, now);
     alert(sd, `🛑 ${cfg.project} stopped: ${why[stop]} (${stop}). Last round: ${line}`, now);
+  } else if (classified.code === 21) {
+    let k = 0;
+    for (let i = c.codes.length - 1; i >= 0 && c.codes[i] === 21; i--) k++;
+    if (k === 2) alert(sd, `⚠️ ${cfg.project}'s agent failed twice to write its handoff, so rounds end early. Work resumes from a mechanical snapshot. Likely a prompt or tool problem; look at round #${n - 1} and #${n} in the log.`, now);
   }
   if (c.today >= cfg.budgets.daily_tokens && !alertedToday(sd, 'daily-cap', now)) {
     alert(sd, `🛑 ${cfg.project} stopped for today: ${c.today} of ${cfg.budgets.daily_tokens} tokens used (daily-cap). Nothing is lost; rounds start again after 00:00 UTC.`, now);
@@ -787,11 +841,13 @@ export function record(cwd, { round, classified, digest, held = null, inProcess 
 }
 
 // ── round = begin → spawn → classify → record ──────────────────────────────
+const GATE_POLL_MS = 1000;
 export async function roundOnce(cwd, cfg, deps = {}) {
   if ((deps.auth || cfg.auth) === 'external') throw new UsageError('round refuses auth: external — the runner\'s own child uses the container login; drive begin/classify/record instead');
   const b = await begin(cwd, cfg, { unit: deps.unit || null, ask: deps.ask || 'page', pid: process.pid, now: (deps.now || Date.now)() });
   if (b.stop) return { code: b.stop.code, line: b.stop.line };
   const { out, held } = b;
+  const rec0 = readJson(path.join(stateDir(cwd), 'rounds', `${out.round}.begin.json`), { start_ms: 0 });
   const errPath = out.events_path.replace(/\.events\.jsonl$/, '.stderr.log');
   let exitCode;
   let child;
@@ -808,10 +864,21 @@ export async function roundOnce(cwd, cfg, deps = {}) {
     chmodSync(out.events_path, 0o600); chmodSync(errPath, 0o600);
     try {
       child = spawn(bin(), childArgv(out.prompt, cfg, out.append_system_prompt, advisor), { cwd, env: childEnv(process.env, cfg, advisor), detached: true, stdio: ['ignore', ev, er] });
-      exitCode = await new Promise((res) => {
-        child.on('error', () => res(127));
-        child.on('close', (code, sig) => res(sig ? 128 : code ?? 1));
-      });
+      // The handoff gate's marker for this child's session (from its init
+      // event) ends the child's group; classify then maps the marker to 21.
+      let sid = null;
+      const poll = setInterval(() => {
+        try {
+          if (!sid) { const s0 = parseStream(readFileSync(out.events_path, 'utf8')); sid = (s0.init && s0.init.session_id) || null; }
+          if (sid && gateStopped(cwd, sid, rec0.start_ms) && child && child.pid) process.kill(-child.pid, 'SIGKILL');
+        } catch { /* not yet / already gone */ }
+      }, GATE_POLL_MS);
+      try {
+        exitCode = await new Promise((res) => {
+          child.on('error', () => res(127));
+          child.on('close', (code, sig) => res(sig ? 128 : code ?? 1));
+        });
+      } finally { clearInterval(poll); }
     } finally { closeSync(ev); closeSync(er); }
     // End the child's whole process group before re-hashing the protected set.
     if (child && child.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ } }

@@ -26,14 +26,24 @@
 #     Write/Edit to the handoff (above). Anything else → blocks+1; the first block
 #     writes the mechanical snapshot (which creates the handoff dir); ≤5 stderr
 #     lines carry the path, branch and UTC time so /agentic-workflow:handoff runs
-#     without a blocked call; exit 2. The 6th consecutive block fails OPEN to a
-#     one-line nudge (exit 0) — a safety net, never the compliance path.
-#   - Silent, exit 0, inside a claude-p child (AGENTIC_WORKFLOW_CHILD=1) and on
-#     any missing input (no session_id, no transcript, no jq).
+#     without a blocked call; exit 2. Managed: the 6th consecutive block fails
+#     OPEN to a one-line nudge (exit 0) — a safety net, never the compliance path.
+#   - Unattended (hl_unattended: AGENTIC_WORKFLOW_UNATTENDED=1 or a live runner
+#     round lock): the block text gains an `unattended=1 — …` last line and the
+#     gate NEVER fails open — from the 6th block on it prints the 5-block stop
+#     line, writes the `<sid>.gate-stop` marker (the runner ends the child and
+#     records exit 21) and keeps exiting 2. No JSON stop: P0 probe (e) showed
+#     `continue:false` neither blocked the tool nor left a readable subtype. No
+#     marker for an Agent/Task call or a subagent's call (`agent_id`): a stop
+#     there ends only the subagent (probe (e)).
+#   - Silent, exit 0, inside a claude-p child (AGENTIC_WORKFLOW_CHILD=1) unless
+#     unattended, and on any missing input (no session_id, no transcript, no jq).
 # externals: cat git grep sed head tail tr cut wc mkdir dirname stat mv rm date mktemp chmod pwd sleep ls jq gh
 # stdin: the hook event JSON. cwd: the project dir.
 
-[ "${AGENTIC_WORKFLOW_CHILD:-0}" = 1 ] && exit 0 # a claude-p child (run-claude.mjs): silent
+. "$(dirname "${BASH_SOURCE[0]}")/handoff-lib.sh"
+# A claude-p child (run-claude.mjs) is silent — unless unattended: a runner round wins.
+if [ "${AGENTIC_WORKFLOW_CHILD:-0}" = 1 ] && ! hl_unattended; then exit 0; fi
 
 INPUT=$(cat)
 field() { printf '%s' "$INPUT" | jq -r "$1 // \"\" | tostring" 2>/dev/null; }
@@ -42,7 +52,6 @@ TRANSCRIPT=$(field .transcript_path)
 [ -n "$SESSION_ID" ] && [ -n "$TRANSCRIPT" ] && [ -f "$TRANSCRIPT" ] || exit 0
 TOOL=$(field .tool_name)
 
-. "$(dirname "${BASH_SOURCE[0]}")/handoff-lib.sh"
 SID=$(hl_sid "$SESSION_ID")
 [ -n "$SID" ] || exit 0
 SIZE=$(wc -c < "$TRANSCRIPT" 2>/dev/null | tr -d '[:space:]')
@@ -91,7 +100,7 @@ esac
 
 [ "$HL_GIT" = 1 ] || exit 0
 [ "$BAND" = urgent ] || exit 0
-hl_fresh "$SID" "$CUR" "$UNIT" && exit 0
+hl_fresh "$SID" "$CUR" "$UNIT" "$TRANSCRIPT" && exit 0
 
 case "$TOOL" in
   Read | Grep | Glob | AskUserQuestion) exit 0 ;;
@@ -111,21 +120,34 @@ esac
 
 BLOCKS=$((BLOCKS + 1))
 hl_mput "$BANDF" "$BAND $AT $UNIT $BLOCKS $CUR"
+UNATT=0
+hl_unattended && UNATT=1
+SNAP="$HL_SNAPDIR/$SID.md"
 if [ "$BLOCKS" -ge "$HL_FAIL_OPEN" ]; then
+  if [ "$UNATT" = 1 ]; then
+    # Never fail open unattended (brief :223 — the marker, never a JSON stop).
+    echo "🛑 Handoff gate — $((HL_FAIL_OPEN - 1)) blocks, no handoff written. Ending this round cleanly: the mechanical snapshot is saved at $SNAP." >&2
+    SUB=$(field .agent_id)
+    case "$TOOL" in
+      Agent | Task) ;;
+      *) if [ -z "$SUB" ] && STOPF=$(hl_mark "$SID" gate-stop); then hl_mput "$STOPF" "$(date +%s) $CUR $UNIT"; fi ;;
+    esac
+    exit 2
+  fi
   echo "⚠️ Handoff gate failed open after $((HL_FAIL_OPEN - 1)) blocks — context is past the urgent band and no handoff was written; run /agentic-workflow:handoff (writes $HL_HANDOFF) before anything else."
   exit 0
 fi
 
 mkdir -p "$HL_DIR" 2>/dev/null
-SNAP="$HL_SNAPDIR/$SID.md"
 if [ "$BLOCKS" = 1 ]; then
   SNAP=$(HL_GH_WAIT=2 hl_snapshot "$SID" gate "$TRANSCRIPT") || SNAP="(snapshot failed)"
 fi
-if [ "$UNIT" = tokens ]; then WHY="context at $CUR tokens, ≥${HL_URGENT_PCT}% of the $(hl_threshold)-token auto-compact point"
+if [ "$UNIT" = tokens ]; then WHY="context at $CUR tokens, ≥${HL_URGENT_PCT}% of the $(hl_threshold "$TRANSCRIPT")-token auto-compact point"
 else WHY="transcript at $CUR bytes, past the urgent byte band"; fi
 echo "🛑 Handoff gate — $WHY, and this session has not written its handoff; only Read/Grep/Glob and the handoff write run until it does (block $BLOCKS of $((HL_FAIL_OPEN - 1)))." >&2
 echo "handoff=$HL_HANDOFF (directory exists)" >&2
 echo "branch=$(git branch --show-current 2>/dev/null)" >&2
 echo "now=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >&2
 echo "snapshot=$SNAP — subagents share this gate; run /agentic-workflow:handoff with these values" >&2
+[ "$UNATT" = 1 ] && echo "unattended=1 — no human will do this for you; run /agentic-workflow:handoff with these values, update the ledger, then END this round; a fresh process continues." >&2
 exit 2
