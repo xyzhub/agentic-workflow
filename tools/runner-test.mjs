@@ -464,7 +464,7 @@ try {
     const led = read(ledgerOf(d));
     check('gate-stop marker via round: the child is ended early (< 20 s of a 60 s hang) → 21, round line handoff-failed, charged the tick budget, one Deviations line inside the section',
       r.code === 21 && secs < 20 && / handoff-failed unit=/.test(lastLine(d)) && / tokens=750000\/750000 /.test(lastLine(d))
-      && /## Deviations\n\n- 2026-01-01 \(owner\) — an earlier line\n- \d{4}-\d\d-\d\d \(runner, round #1\) — handoff-failed: agent did not write handoff at 750000 tokens; snapshot \S+\/snapshots\/sess-1\.md\n\n## Notes/.test(led),
+      && /## Deviations\n\n- 2026-01-01 \(owner\) — an earlier line\n- \d{4}-\d\d-\d\d \(runner, round #1\) — handoff-failed: agent did not write handoff, charged 750000 tokens; snapshot \S+\/snapshots\/sess-1\.md\n\n## Notes/.test(led),
       `${r.code} ${secs}s ${lastLine(d)} | ${led}`);
     // (2) marker via classify (split path): the same session's marker → 21.
     const d2 = mkRepo({ ledger: DEV_LEDGER });
@@ -486,7 +486,7 @@ try {
     writeFileSync(path.join(TMP, 'hs-c3.json'), c3.out);
     const r3 = run(d3, ['record', '--round', String(b3.round), '--from', path.join(TMP, 'hs-c3.json'), '--digest', b3.state_digest]);
     check('hook_stopped via classify (split path) → 21; record exits 21, charges the reported 4000 tokens and writes the handoff-failed line',
-      JSON.parse(c3.out).code === 21 && r3.code === 21 && / tokens=4000\/750000 /.test(lastLine(d3)) && /handoff-failed: agent did not write handoff at 4000 tokens; snapshot \S+sess-3\.md/.test(read(ledgerOf(d3))),
+      JSON.parse(c3.out).code === 21 && r3.code === 21 && / tokens=4000\/750000 /.test(lastLine(d3)) && /handoff-failed: agent did not write handoff, charged 4000 tokens; snapshot \S+sess-3\.md/.test(read(ledgerOf(d3))),
       `${c3.out} ${r3.code} ${r3.out}`);
     // (4) a planted marker + a daily.json edit → 30 state-tampered, never 21; no ledger line.
     const d4 = mkRepo({ ledger: DEV_LEDGER });

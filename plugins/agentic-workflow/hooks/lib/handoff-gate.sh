@@ -25,7 +25,7 @@
 #     agentic-workflow/session-handoff.md`, `git branch --show-current`; a
 #     Write/Edit to the handoff (above). Anything else → blocks+1; the first block
 #     writes the mechanical snapshot (which creates the handoff dir); ≤5 stderr
-#     lines carry the path, branch and UTC time so /agentic-workflow:handoff runs
+#     lines (6 unattended) carry the path, branch and UTC time so /agentic-workflow:handoff runs
 #     without a blocked call; exit 2. Managed: the 6th consecutive block fails
 #     OPEN to a one-line nudge (exit 0) — a safety net, never the compliance path.
 #   - Unattended (hl_unattended: AGENTIC_WORKFLOW_UNATTENDED=1 or a live runner

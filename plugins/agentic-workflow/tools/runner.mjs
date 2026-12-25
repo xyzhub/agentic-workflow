@@ -714,7 +714,7 @@ function commitCounters(cwd, sd, cfg, { line, tokens, code, now }) {
 // new section) and an alert says so; the round is still recorded and charged.
 function handoffFailedLine(cwd, sd, cfg, { n, b, classified, now }) {
   const snap = snapshotPath(cwd, classified.session_id);
-  const entry = redact(`- ${utcDate(now)} (runner, round #${n}) — handoff-failed: agent did not write handoff at ${classified.tokens} tokens; snapshot ${snap}`).replace(/[\r\n]+/g, ' ');
+  const entry = redact(`- ${utcDate(now)} (runner, round #${n}) — handoff-failed: agent did not write handoff, charged ${classified.tokens} tokens; snapshot ${snap}`).replace(/[\r\n]+/g, ' ');
   const rel = b.ledger && b.ledger.path;
   const file = rel ? path.join(cwd, rel) : null;
   let text = null;

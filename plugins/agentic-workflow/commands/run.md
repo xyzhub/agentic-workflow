@@ -17,6 +17,8 @@ and one `round:` line, so its own context stays small. Runner in Bash below:
   5 `round:` lines, today's tokens vs the cap, pending gates, stop). Print it.
 - `/agentic-workflow:run stop` → `runner.mjs stop`; `/agentic-workflow:run
   pause` → `runner.mjs pause` (STOP with reason `human`). Print the one line.
+  A parent the handoff gate is blocking cannot run these: it prints them for
+  the owner instead (see **Gated parent** below).
 - **`resume` is not a verb here.** Print, for the human to run at their
   shell: `node ${CLAUDE_PLUGIN_ROOT}/tools/runner.mjs resume`. Never run it
   yourself — a parent that clears its own STOP file is the self-resume path
@@ -37,7 +39,9 @@ and one `round:` line, so its own context stays small. Runner in Bash below:
    write-ahead handoff (≤ 12 lines: unit, last exit, round n, pending gates,
    stop state) to the local handoff path (`git rev-parse --path-format=absolute
    --git-path agentic-workflow/session-handoff.md`) with one Bash heredoc —
-   this command has no Write tool. Then back to 1.
+   this command has no Write tool. The note is for your own resume only: it
+   never satisfies the handoff gate (only a Write/Edit does), and once the
+   gate blocks you it is denied — do not attempt it then. Then back to 1.
 4. On `10` (idle / not due), `20` (waiting on a gate) or `22` (no progress) →
    Bash `runner.mjs wait` with `run_in_background: true` and stop talking:
    zero turns while idle. Its exit wakes you: `0` → back to 1; `40` → step 5.
@@ -51,10 +55,14 @@ and one `round:` line, so its own context stays small. Runner in Bash below:
 
 **Wake path.** A background Bash result wakes this session with a new turn
 and no prompt — P0 probe (c) (brief `:221`) saw it 7 s and 17 s after the
-child exited. If a wake ever fails to arrive, run steps 2 and 4 in the
-foreground instead — `runner.mjs round --max <s>` / `runner.mjs wait --max
-540` under the Bash timeout — and re-enter the loop on return (the same probe
-row saw a 600 s foreground call return cleanly).
+child exited. `round` runs in the background only: it has no time bound, and
+a Bash timeout would kill the runner and leave its detached child
+unrecorded — never run it in the foreground. If a wake ever fails to arrive,
+use the bounded `runner.mjs wait --max 540` in the foreground (under the Bash
+timeout) instead: it keeps waiting while a round holds the lock, returns `0`
+when the next round is due or the 540 s run out, `40` on STOP. Then Bash
+`runner.mjs status` for the last `round:` line and re-enter the loop (the
+same probe row saw a 600 s foreground call return cleanly).
 
 ## Parent rules
 
@@ -69,9 +77,18 @@ row saw a 600 s foreground call return cleanly).
   `## Standing steers` section, never pass it into a running child.
 - **While a round holds the lock, this session is unattended too — and so is
   every other session in this repo: pause the runner before you work in this
-  repo yourself.** In that state you need only `status`, `stop` and `pause`;
-  if the handoff gate blocks you, write the handoff and end — the owner starts
-  `/agentic-workflow:run` again.
+  repo yourself.**
+- **Gated parent.** Past the urgent band with no handoff, the handoff gate
+  (`hooks/lib/handoff-gate.sh`) denies every Bash call except exactly `date
+  -u +%Y-%m-%dT%H:%M:%SZ`, `git rev-parse [--path-format=absolute] --git-path
+  agentic-workflow/session-handoff.md` and `git branch --show-current` — so
+  `next`, `round`, `wait`, `status`, `stop`, `pause` and the heredoc note are
+  all denied, lock or no lock. On the FIRST such denial, do not retry (each
+  denial counts toward the gate's stop): end your turn at once and print, for
+  the owner to run at their shell,
+  `node ${CLAUDE_PLUGIN_ROOT}/tools/runner.mjs stop` (or `… pause`) and
+  `node ${CLAUDE_PLUGIN_ROOT}/tools/runner.mjs resume` (refused while a round
+  holds the lock). The owner starts `/agentic-workflow:run` again.
 
 ## Stop lines (journeys J1, minus systemd words)
 
