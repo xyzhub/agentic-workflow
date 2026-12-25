@@ -303,7 +303,7 @@ release (S5).
      the orchestrator, which still sees urgent and must write the handoff —
      the round is never killed by a subagent's band). `runner.mjs round`
      maps the stop (result subtype or marker) to exit `21`, appends
-     `handoff-failed: agent did not write handoff at <n> tokens; snapshot
+     `handoff-failed: agent did not write handoff, charged <n> tokens; snapshot
      <path>` to the ledger's `## Deviations` (the only ledger write the runner
      makes) and the J3 notify ladder (2 in a row → warn; 3 → `30`). Managed
      (variable unset) keeps today's 6th-block fail-open byte-identical.
