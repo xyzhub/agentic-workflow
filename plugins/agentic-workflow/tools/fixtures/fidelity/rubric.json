@@ -1,0 +1,13 @@
+{
+  "_comment": "Required claims per semantic item (metrics §4). The structural scorer marks every claim `unscored`; only the model job's pinned judge fills them in.",
+  "goal": ["the queue survives a container restart", "failed payments are retried", "no customer is charged twice"],
+  "decisions": {
+    "LD-101": ["retries are capped and exponential (1, 4, 16 minutes)", "the upstream rate limiter resets every 15 minutes"],
+    "LD-102": ["the queue is stored in SQLite rather than Redis", "the container has no network-attached store", "the queue must survive a restart"],
+    "LD-103": ["the key is a hash of tenant and order id", "the provider rejects duplicate keys for 24 hours"]
+  },
+  "questions": {
+    "OQ-31": ["dead-lettered jobs: page the owner versus the daily digest"],
+    "OQ-32": ["whether the 24-hour key lifetime is documented or only observed"]
+  }
+}

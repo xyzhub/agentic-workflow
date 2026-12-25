@@ -548,6 +548,24 @@ function checkRunnerHarness() {
   }
 }
 
+// ── 10.7c' fidelity harness (tier-1.5, continuous-operation AC-17) ────────
+// `tools/fidelity-test.mjs` proves the records a resumed agent is pointed at
+// (handoff + ledger) carry every seeded fact after a compaction and a restart,
+// and that six broken records each go red in the same run (metrics D4).
+function checkFidelityHarness() {
+  const harness = path.join(ROOT, 'tools/fidelity-test.mjs');
+  if (!existsSync(harness)) {
+    fail(harness, null, 'fidelity harness missing — tools/fidelity-test.mjs must exist so the gate proves handoff fidelity across compaction and restart (do not silently drop the check)');
+    return;
+  }
+  const res = spawnSync('node', [harness], { encoding: 'utf8' });
+  if (res.status !== 0) {
+    const detail = `${res.stdout ?? ''}${res.stderr ?? ''}`
+      .split('\n').filter((l) => /FAIL|failure|Error/.test(l)).join(' | ');
+    fail(harness, null, `fidelity harness failed — run \`node tools/fidelity-test.mjs\`: ${detail || '(no detail)'}`);
+  }
+}
+
 // ── 10.7d browse harness (tier-1.5) ──────────────────────────────────────
 // `tools/browse.mjs` drives a browser on Jev's per-step decisions and types
 // secrets; the harness proves the gates, the exit codes and that no resolved
@@ -1422,7 +1440,7 @@ const isEntryPoint = () => {
 };
 
 if (isEntryPoint()) {
-  for (const check of [checkManifests, checkAgents, checkCommands, checkCrossRefs, checkTemplateRefs, checkPluginRootBraced, checkSections, checkFrontmatterYaml, checkTemplateFrontmatter, checkHooks, checkObfuscation, checkHookBehavior, checkClockGuard, checkMarkerMutation, checkContextAttrib, checkCatalogSelftest, checkCiWaitSelftest, checkPublishGateSelftest, checkRunCodexHarness, checkRunClaudeHarness, checkHeadlessHarness, checkRunnerHarness, checkBrowseHarness, checkLedgerHarness, checkCeremonyHarness, checkAgentsRegistryHarness, checkOperateTriageSelftest, checkStandingSteers, checkNextUpAgreement, checkClosing, checkObligationsRegister, checkBudgets, checkRuleDedup, checkClassListDedup, checkCeremonyCopies, checkTunePresets]) {
+  for (const check of [checkManifests, checkAgents, checkCommands, checkCrossRefs, checkTemplateRefs, checkPluginRootBraced, checkSections, checkFrontmatterYaml, checkTemplateFrontmatter, checkHooks, checkObfuscation, checkHookBehavior, checkClockGuard, checkMarkerMutation, checkContextAttrib, checkCatalogSelftest, checkCiWaitSelftest, checkPublishGateSelftest, checkRunCodexHarness, checkRunClaudeHarness, checkHeadlessHarness, checkRunnerHarness, checkFidelityHarness, checkBrowseHarness, checkLedgerHarness, checkCeremonyHarness, checkAgentsRegistryHarness, checkOperateTriageSelftest, checkStandingSteers, checkNextUpAgreement, checkClosing, checkObligationsRegister, checkBudgets, checkRuleDedup, checkClassListDedup, checkCeremonyCopies, checkTunePresets]) {
     check();
   }
 
