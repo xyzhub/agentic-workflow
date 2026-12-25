@@ -145,6 +145,8 @@ S1; OQ-10 before S1b; the rest of OQ-8 and OQ-9 before S4._
 
 ## Handoff log (newest first)
 
+- 2026-12-25 2026-12-25 S2 built (backend, Opus): 1891f37 S2, 647d1e9 F3, a6c2fec F4 — signed by owner after agent signer refusals. Gates: hook-test 411, runner-test 146, lint-test 109, lint clean, headless pass. Live --plugin-dir check deferred to reviewer. ckpt-s2 (Fable) spawned on 1241422..a6c2fec.
+
 - 2026-12-12 2026-12-13 **ckpt-s1b narrow re-review (Fable) APPROVE** on fe2d0cf..3b5ef47: B1/B2 closed by revert; A1/A2 correct, no security regression. Gates: runner 140, run-claude 98, headless 12, lint clean, CI green. Scorecard: Security 3 · QA 2 · Arch 2 · DX 2. Advisory backlog (carry-ins): F1 dead `ask` option + runner.mjs:442 comment + master :630–632 → S4 (when default becomes 'gate'); F2 classify accepts below-rank but usage says rejected only → before S4b contract freeze; F3 A1 test assert exact exit → S2; F4 stale ccp-on-roundOnce text (master :241–258, :864, :1585; sessions :742) + tune.md:279 'unattended ticks' → S2 carry-in; F5 mainModelOf helper-key edge, reporting-only. S1 + S1b → [x].
 
 - 2026-12-12 2026-12-12 S1b-fix returned DONE: bec7ffc revert headless.mjs + headless-test to 8df2f01 (12 original checks) · 2af3750 A1 classify --advisor-off rejected → adv=off(rejected), contract text + split-path e2e case · 3b5ef47 A2 mainModelOf. Gates: runner 140, run-claude 98, headless 12, others green, lint clean. Pushed. Narrow ckpt-s1b re-review (Fable) spawned on fe2d0cf..3b5ef47.
