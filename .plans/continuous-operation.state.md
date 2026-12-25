@@ -53,7 +53,7 @@ _Record that decision below; never edit `Estimate:` to silence the hook without
 it. The hooks go quiet on this ledger while `Sessions used:` is 0 (planned, not
 started) and for good once it carries `Closed: YYYY-MM-DD`._
 
-Gate policy: **human-merge** — after APPROVE at `ckpt-s5` the branch is
+Gate policy: **batch** (owner 2026-12-26: `/agentic-workflow:mission "continuous-operation" continue batch`) — briefs run back to back with no owner pause between checkpoints; one owner merge of `feat/continuous-op` → `main` at the end. _Was human-merge:_ after APPROVE at `ckpt-s5` the branch is
 verified (this repo's §10 Staging = `none`: tier-1 lint + `claude
 --plugin-dir` load), then the PR to `main` is marked ready and the human
 merges. Recorded at planning, 2026-10-27 (brief L5: strict posture — a Fable
