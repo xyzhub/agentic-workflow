@@ -739,28 +739,7 @@ APPROVE → `[x]`, `Next up: S1b`.
      (`ledger.mjs:176`): no migration — the verb refuses with "add
      `Correctives: 0` under `Reviewer runs:`", and the `mission.md` clause
      says the orchestrator adds that line once, then re-runs the verb.
-  6. **`headless.mjs run` (AC-9)** (`:155–182`): replace the loop body with
-     `roundOnce` from `./runner.mjs`; `turn`/`claudeArgs` stay for `chat`.
-     **What `ccp run` keeps** (G6): its CLI, the tick count, the
-     `answerPending` page, its messages and exit codes (`22` → its own
-     "no progress … Stopping." + exit 3; `20` → `answerPending` then the
-     next tick; `0` → next tick; any other code → stop with that code),
-     **its own unit** (`unit: '/agentic-workflow:mission <mission>
-     continue'` — never the runner's pick) and **its own ask note**:
-     `roundOnce(cwd, cfg, { unit, ask: 'page' })` →
-     `begin` → `roundNote(cfg, { handoff, ask })`, where `'page'` appends
-     `HEADLESS_ASK_NOTE` (today's text — and the only value until S4 adds
-     `'gate'` and makes it the runner's default). **What it takes from the
-     runner**: the lock, the docs-only note, the counters and the `round:`
-     line, printed per tick. **What it loses** (Assumed 2026-11-13 —
-     report it): the live tool-by-tool rendering of a tick (`roundOnce`
-     writes the stream to a file). `headless-test.mjs` has no `run` case
-     today (its 13 checks cover `chat` and the UI), so "green unchanged"
-     proved nothing: the existing checks stay byte-identical and TWO `run`
-     cases are added (a fake `claude`: one tick writes one `round:` line;
-     the child argv carries `--append-system-prompt` with the ask.mjs
-     note). If `run` cannot be made green, leave `headless.mjs` untouched
-     and report it.
+  6. **Struck 2026-12-12 (`headless.mjs run`, AC-9):** `ccp run` is the attended API-key escape hatch for rate limits and stays OFF the runner (owner lock 2026-12-12); `headless.mjs` and `headless-test.mjs` are unchanged (S1b-fix restored them to 8df2f01).
   7. `node tools/lint.mjs`; commit `feat(advisor): advisor launch option
      with a per-launch cap and fallback, advisor tune field in the agent
      registry, Correctives counter; headless run on the runner core (S1b)`
@@ -1428,8 +1407,8 @@ docs; the harness never touches this repo's own git dir. APPROVE → `[x]`,
      note ("to ask the owner a decision: `node ${CLAUDE_PLUGIN_ROOT}/tools/gate.mjs
      open --class decision …`, record the id in the ledger, END the
      round") and becomes the default for `begin` / `round`; `'page'` keeps
-     `HEADLESS_ASK_NOTE` and is what `headless.mjs run` passes (S1b step
-     6; AC-23 "ask.mjs stays the `ccp run` surface"). The runner never
+     `HEADLESS_ASK_NOTE` (`ccp run` stays off the runner, owner lock
+     2026-12-12; AC-23 "ask.mjs stays the `ccp run` surface"). The runner never
      reads `questions.jsonl` or an `ask.mjs answer` as a gate answer.
      **`resume` after tampering (G2):** on the split path nothing is
      restored, so a forged `answers.jsonl` line or an approver id written

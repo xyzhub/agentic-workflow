@@ -251,17 +251,7 @@ release (S5).
      `AGENTIC_WORKFLOW_CHILD`; argv never carries `--bare`/
      `bypassPermissions`. `tools/lint.mjs` gains `checkRunnerHarness`
      (copy of `:519–536`) wired after `checkHeadlessHarness` at `:1402`.
-     `<plugin>/tools/headless.mjs run` (`:155–182`) delegates its loop body
-     to `runner.mjs`'s exported `roundOnce()` so the two unattended loops
-     cannot drift (`ccp run` keeps its CLI and the ask.mjs page);
-     `headless-test.mjs` stays green.
-     **Amended 2026-11-13 (G6):** `ccp run` keeps its CLI, tick count, ask
-     page, messages, exit codes and its ask.mjs note (`roundNote`'s `ask:
-     'page'`); from `roundOnce` it takes the lock, the docs-only note, the
-     counters and the `round:` line; it no longer renders a tick live
-     (Assumed 2026-11-13). `headless-test.mjs` had no `run` case, so "stays
-     green" proved nothing: the existing checks stay byte-identical and two
-     `run` cases are added.
+     **Struck 2026-12-12:** `ccp run` is the attended API-key escape hatch for rate limits and stays OFF the runner (owner lock 2026-12-12); `headless.mjs` and `headless-test.mjs` are unchanged.
 3. **P2 — `/agentic-workflow:run`, mode-aware handoff, effective window, settings env, HITL-ask audit (S2).**
    - AC-10 **`<plugin>/commands/run.md` (new, ≤ 9,000 B).** The thin parent:
      `run` (start), `run status`, `run stop|pause` (never `resume` — a human
@@ -670,7 +660,7 @@ release (S5).
      the three harnesses, `fidelity-model.yml`); Changed (mode-aware handoff
      gate, `hl_threshold` effective window, managed handoff copy, settings
      env via bootstrap/sync, §5 unattended-ask rule + §6.2 pointer + 15 sites, §12 + §10
-     rows, doctor bullets, `headless.mjs run` on the runner core); Deferred
+     rows, doctor bullets); Deferred
      per L1 in one line; the P0 probe facts in one line each. `node
      tools/lint.mjs` clean; `templates/WORKFLOW.md` ≤ 120,000 B.
    - AC-27 **Obligations.** Three post-merge Closing rows promote at close
@@ -861,8 +851,7 @@ release (S5).
      reported as configured. An existing ledger gets `Correctives: 0` the way
      it got `Reviewer runs:` — the verb refuses and names the line to add; no
      migration.
-   - AC-9's last clause (`headless.mjs run` on `roundOnce()`) is built here,
-     not in S1.
+   - AC-9's `headless.mjs` clause is struck: `ccp run` is the attended API-key escape hatch for rate limits and stays OFF the runner (owner lock 2026-12-12); `headless.mjs` and `headless-test.mjs` are unchanged.
 9. **Replan 2026-11-12 — gate additions: delegation part 1, a generic server channel, a frozen contract (S4, S4b).**
    - AC-36 **Every gate record is born with the delegation fields (S4).**
      `gate.mjs` rows in `.plans/pending-gates.md` and the decision-log row
@@ -1246,7 +1235,8 @@ release (S5).
   other `Bash(...)` rule, execpolicy line or refusing hook is added. The
   `codex.rules` prefix rule mirrors gate-guard so a codex-routed role cannot
   answer a gate either.
-- 2026-10-27 (planner) — `tools/headless.mjs run` is refactored onto the
+- SUPERSEDED by the 2026-12-12 owner lock below (`ccp run` stays off the
+  runner). 2026-10-27 (planner) — `tools/headless.mjs run` is refactored onto the
   runner core (`roundOnce()`), not duplicated; its CLI, `.claude/headless.json`
   and the ask.mjs answer page are unchanged (`ccp run` remains the
   owner-at-keyboard headless loop; `/run` is the unattended one).
@@ -1431,8 +1421,9 @@ release (S5).
 - **The gate kills a round because a builder subagent hit the band** (counsel
   4). → AC-11's subagent rule + AC-2(e)'s observed behaviour; hook-test
   covers an `Agent` tool call at urgent not producing the stop.
-- **Two unattended loops drift** (`headless.mjs run` vs `/run`). → one core
-  (`roundOnce()`), `headless-test.mjs` stays in lint.
+- **Two unattended loops drift** (`headless.mjs run` vs `/run`). → gone:
+  `ccp run` is attended and stays off the runner (owner lock 2026-12-12);
+  `/agentic-workflow:run` is the only unattended loop.
 - **Parity between the hook's and the runner's budget arithmetic**. → the
   shared-fixture test (AC-5 ii) runs the same ledger through both.
 - **Secret leak via crash tails or alerts.** → `redact.mjs` on every
@@ -1582,7 +1573,7 @@ yet. OQ-1..OQ-5 were answered by brief L6 but still listed open.
 | Brief | Change |
 |---|---|
 | S1 | + AC-29 (`begin` / `classify` / `record`, contract schema), AC-30 (`auth: external`), AC-31 (L7 preflight); `--max-budget-usd` confirmed; the `headless.mjs` step and the advisor paragraph move out to S1b |
-| S1b (new) | AC-32..AC-35: advisor probe → launch, cap, fallback → `advisor:` tune field and registry schema → consult-before-done, doctor row, `Correctives:`; plus AC-9's `headless.mjs run` on `roundOnce()` |
+| S1b (new) | AC-32..AC-35: advisor probe → launch, cap, fallback → `advisor:` tune field and registry schema → consult-before-done, doctor row, `Correctives:` (AC-9's `headless.mjs` clause struck 2026-12-12: `ccp run` stays off the runner) |
 | S2 | + AC-28 (window − 33,000) with every band number recomputed; AC-11 resolved to the marker branch; AC-10 resolved to the background variant; AC-16 struck |
 | S3 | `window-mismatch` fixture moved from 170k (past the real compaction point) to 150,000; brief cites refreshed |
 | S4 | + AC-36 (delegation fields on every row, one channel interface); the connect / §12 / gate-classes surfaces (AC-23) move to S4b |

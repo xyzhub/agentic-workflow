@@ -276,7 +276,8 @@ the agent's **balanced** cell. So `balanced` writes zero files in any project.
    `.claude/headless.json`), then ask the owner once whether to install the `ccp`
    command — on yes re-run with `--shell-alias` (a POSIX `sh` executable at
    `~/.local/bin/ccp`, any shell; adds `~/.local/bin` to PATH if missing). Report the two commands: `ccp` (resume this session
-   via `claude -p`) and `ccp run <mission>` (unattended ticks).
+   via `claude -p`) and `ccp run <mission>` (attended ticks on an API key — the escape hatch when the
+   subscription hits its rate limit; unattended operation is `/agentic-workflow:run`).
 5. Report written / removed / skipped (with why); recommend committing
    `.claude/agents/` with `docs/WORKFLOW.md`. Re-running is idempotent (same
    files, fresh bodies — after a plugin upgrade it doubles as a bulk refresh).
