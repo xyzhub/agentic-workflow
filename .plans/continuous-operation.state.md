@@ -145,6 +145,8 @@ S1; OQ-10 before S1b; the rest of OQ-8 and OQ-9 before S4._
 
 ## Handoff log (newest first)
 
+- 2026-12-25 2026-12-26 S2-fix built: 94beed3 (run.md gated parent ends + prints stop/pause/resume, round --max dropped, Deviations 'charged N tokens', ≤5/6 stderr text). Gates: lint clean, lint-test 109, hook-test 411, runner-test 146, headless pass. Master :306 wording synced. ckpt-s2 narrow re-review (Fable) spawned on 447ad08..HEAD.
+
 - 2026-12-25 2026-12-26 ckpt-s2 (Fable) REQUEST CHANGES on 1241422..a6c2fec. Blocking B1: run.md:35-40,70-74 tells a gated (unattended+urgent) parent to write a heredoc handoff and use runner stop/pause, all of which the gate denies — plan defect (brief dictated text); ride-along run.md:55 'round --max' does not exist. Fix chosen by orchestrator: keep the brief's no-Write tool list; when blocked the parent ENDS and prints stop/pause/resume for the owner; drop --max. AC-11..AC-16, AC-28, F3, F4 pass; gates lint clean, lint-test 109, hook-test 411, runner-test 146, headless 12, CI green. Scorecard: Security 2 · QA 3 · Arch 2 · DX 1. Advisory backlog: A1 silent exit-0 paths (no jq, symlinked state dir, lock w/o newline — handoff-lib.sh:104) → jq preflight in next, S4/S5; A2 Deviations 'at N tokens' is the charge → reword (in S2-fix); A3 window 33,001 → threshold 1; A4 worktree marker path (fails closed); A5 marker beats budget-stop 30; A6 '≤5 stderr lines' stale (in S2-fix); A7 predictable ledger tmp file → wx.
 
 - 2026-12-25 2026-12-25 S2 built (backend, Opus): 1891f37 S2, 647d1e9 F3, a6c2fec F4 — signed by owner after agent signer refusals. Gates: hook-test 411, runner-test 146, lint-test 109, lint clean, headless pass. Live --plugin-dir check deferred to reviewer. ckpt-s2 (Fable) spawned on 1241422..a6c2fec.
