@@ -275,7 +275,7 @@ release (S5).
      never from the compaction summary (compact-resume already says so); the owner's typed steer lands at the
      next round via the ledger's `## Standing steers`; if AC-2(c) showed
      background wake does not fire, (2) and (4) run foreground with
-     `runner.mjs round --max <s>` / `wait --max 540` under the Bash timeout
+     `wait --max 540` (round is background-only; 2026-12-26 ckpt-s2) under the Bash timeout
      and the loop re-enters on return (the probe decides which text ships —
      both are written, one is struck). First-run line and per-round lines
      from journeys J1 (`🧵 Round 1 — …`, `🧵 Round 14 — …`), budget/overrun/

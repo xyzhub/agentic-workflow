@@ -976,7 +976,7 @@ shipped. APPROVE → `[x]`, `Next up: S2`.
      parent spawns nothing but the runner): the AC-10 loop with the J1 lines;
      the BACKGROUND variant (probe (c), brief `:221`: a new turn arrived 7 s
      and 17 s after the child exited), with ONE sentence naming the
-     foreground `runner.mjs round --max <s>` / `wait --max 540` form as the
+     foreground `wait --max 540` (round is background-only; 2026-12-26 ckpt-s2) form as the
      fallback if a wake ever fails to arrive (the same row showed a 600 s
      foreground call returns cleanly); the
      parent rules (≤ 60-line reads; docs-only resume; no gates; steers via
