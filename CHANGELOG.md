@@ -4,11 +4,17 @@ All notable changes to the Agentic Workflow plugin marketplace are recorded
 here, in [Keep a Changelog](https://keepachangelog.com/) format. This repo
 has no tags — each version-stamped commit on `main` IS the release.
 
-## [Unreleased]
-
-_(empty)_
-
 ## [1.70.0] — 2026-12-26
+
+### Added — doctor reports which GitHub token `gh` uses in a project
+- `/agentic-workflow:doctor` now checks, in a repo set up with `git-identity`,
+  whether `gh` uses that project's own token or the global login (the global
+  login may not be allowed to open PRs), and warns when the project token
+  expires within 14 days. The check prints no token.
+- New `templates/gh-project-token.sh`: a `gh` wrapper that, inside a
+  `git-identity` repo, runs `gh` with that repo's token and is plain `gh`
+  everywhere else. The doctor's fix line installs it.
+
 ### Added — continuous operation: run a project 24/7 on one container
 - **`commands/run.md`** (`/agentic-workflow:run [status|stop|pause]`): a thin
   parent that starts one fresh `claude -p` round per unit of work and waits
