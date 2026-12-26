@@ -2,5 +2,8 @@
   "attribution": {
     "commit": "Generated with The XYZ Protocol",
     "pr": "Generated with The XYZ Protocol"
+  },
+  "env": {
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"
   }
 }
