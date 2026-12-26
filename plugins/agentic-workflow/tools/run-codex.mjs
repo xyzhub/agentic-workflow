@@ -464,7 +464,7 @@ const EMPTY = (o, status, summary, extra = {}) => ({
   deviations: [],
   next: [],
   blocked_reason: status === 'blocked' ? summary : null,
-  runtime: { name: 'codex', model: o.model, effort: o.effort, thread_id: o.resume || null },
+  runtime: { name: 'codex', model: o.model, effort: o.effort, thread_id: o.resume || null, advisor: null, advisor_off: null },
   usage: null,
   high_impact_touched: null,
   ...extra,
@@ -569,6 +569,8 @@ export function main(argv = process.argv.slice(2)) {
     model: (d.runtime && d.runtime.model) || o.model,
     effort: (d.runtime && d.runtime.effort) || o.effort,
     thread_id: thread_id || (d.runtime && d.runtime.thread_id) || o.resume || null,
+    advisor: null, // the advisor is a Claude Code option; codex never has one
+    advisor_off: null,
   };
   d.usage = usage || d.usage || null;
   writeOut(o.out, d);

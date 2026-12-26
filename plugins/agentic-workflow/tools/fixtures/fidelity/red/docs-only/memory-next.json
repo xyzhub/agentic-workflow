@@ -1,0 +1,4 @@
+{
+  "_comment": "What an agent that trusted the transcript tail or .remember/now.md would restate as Next. compare(seed, this) must exit 1 on next.target; extract on the docs must ignore both files.",
+  "next": { "action": "Rewrite the queue on Redis.", "target": "S9" }
+}

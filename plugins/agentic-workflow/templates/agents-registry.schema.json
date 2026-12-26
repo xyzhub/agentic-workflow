@@ -28,14 +28,15 @@
             "description": "The settings a project override resolves to; equals the defaults when there is no override.",
             "type": "object",
             "additionalProperties": false,
-            "required": ["model", "runtime", "effort", "boundary_escalation", "skills", "tools"],
+            "required": ["model", "runtime", "effort", "boundary_escalation", "skills", "tools", "advisor"],
             "properties": {
               "model": { "description": "The resolved model; the literal 'inherit' is kept (no session to resolve it).", "type": "string" },
               "runtime": { "description": "'claude' by default, else the override's runtime value.", "type": "string" },
               "effort": { "description": "The resolved effort, or null when unset.", "type": ["string", "null"] },
               "boundary_escalation": { "description": "'on' for reviewer by default, null for every other agent.", "type": ["string", "null"] },
               "skills": { "type": "array", "items": { "type": "string" } },
-              "tools": { "description": "The tools list the agent actually runs with (the override's tools: when set, else the plugin default). null = the file has no tools: line (unset: all tools on claude, read-only sandbox on codex). On codex it also sets the sandbox: Write/Edit → workspace-write.", "type": ["array", "null"], "items": { "type": "string" } }
+              "tools": { "description": "The tools list the agent actually runs with (the override's tools: when set, else the plugin default). null = the file has no tools: line (unset: all tools on claude, read-only sandbox on codex). On codex it also sets the sandbox: Write/Edit → workspace-write.", "type": ["array", "null"], "items": { "type": "string" } },
+              "advisor": { "description": "The Claude Code advisor model the role launches with as its own `claude -p` (the `advisor:` tune field), or null when unset or `off`. Claude runtimes only.", "type": ["string", "null"] }
             }
           },
           "override": {
@@ -46,7 +47,7 @@
             "properties": {
               "path": { "type": "string" },
               "kind": {
-                "description": "What the shadow changes vs the current base, derived by comparison: any of model, runtime, effort, boundary_escalation, tools, skills, prompt.",
+                "description": "What the shadow changes vs the current base, derived by comparison: any of model, runtime, effort, boundary_escalation, advisor, tools, skills, prompt.",
                 "type": "array",
                 "items": { "type": "string" }
               },

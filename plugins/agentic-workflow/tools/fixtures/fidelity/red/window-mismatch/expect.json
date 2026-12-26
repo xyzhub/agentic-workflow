@@ -1,0 +1,4 @@
+{
+  "_comment": "AC-13 window mismatch: a 150,000-token transcript under a 200,000 settings window must be urgent (urgent starts at 141,950; real compaction at about 167,000). Against the 1,000,000 default the same transcript is below the advisory band (676,900).",
+  "band": "urgent"
+}

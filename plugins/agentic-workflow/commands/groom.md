@@ -65,7 +65,7 @@ ancestor of the default branch (`git merge-base --is-ancestor <sha> <default>`).
 - **open** — still true; re-check the `size/*` label against what the probe saw
   (an XS that touches four files is an S).
 - **needs owner** — you cannot decide from evidence (a scope question). Ask
-  once via AskUserQuestion when the human is present; otherwise label
+  once via AskUserQuestion when the human is present (see §6.2 unattended-ask); otherwise label
   `needs-owner` and move on.
 
 ## 4. Act (bookkeeping scope — never product code)
@@ -103,7 +103,7 @@ that `docs/product/roadmap.md` (epic view) is where the owner's ranking lives.
 
 **Creating issues is outward-facing.** When the human is present, show the
 detected files + counts and ask once before creating (AskUserQuestion, default
-yes); a `--dry-run` answers the same question without asking.
+yes; see §6.2 unattended-ask); a `--dry-run` answers the same question without asking.
 
 ## 6. Regenerate the view
 

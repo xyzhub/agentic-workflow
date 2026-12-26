@@ -315,6 +315,49 @@ context requires `/clear`, a new session, or a scripted `claude -p`. What
 makes loop mode safe is that state lives in files — any tick can be run from
 a fresh context without losing anything.
 
+## Run 24/7
+
+One project runs unattended on a container in three steps:
+
+1. Log in to Claude Code there with the client's own subscription
+   (`claude /login`). The runner uses that login and never checks the account.
+2. `/agentic-workflow:connect approver owner|client` — who may answer gates,
+   and on which channel (Slack, Telegram or a signed `http` server).
+3. `/agentic-workflow:run` — a thin parent starts one fresh `claude -p` round
+   per unit of work and waits with zero model turns in between.
+
+**What stops it:** the daily token cap (5M by default), a mission overrun, a
+crash loop (3 crashes in a row), no progress (2 rounds in a row), a changed
+protected file (`state-tampered`), or the kill switch (`/agentic-workflow:run
+pause`). The approver is alerted on Slack or Telegram; an http-only approver
+gets no stop alerts (they stay in the state dir's `alerts.log`). To start
+again, a human runs this at the shell (the session never runs it):
+`node <plugin>/tools/runner.mjs resume`. After a `state-tampered` stop it first
+re-checks the gate answers and shows who may answer; then it wants
+`--confirm-approvers`.
+
+**Round log:** `$(git rev-parse --git-common-dir)/agentic-workflow/runner/rounds.log`,
+one `round:` line per round (`runner.mjs status` prints the last five).
+
+The docs are the truth: every round rebuilds its context from `docs/product/`,
+the `.plans/` ledgers and the handoff, never from a transcript or a summary.
+
+**Advisor:** off by default; set `advisor.model` in `.claude/runner.json` to
+give each round's model an advisor.
+
+**Your own supervisor:** drive rounds with `runner.mjs next` / `begin` /
+`classify` / `record` and `auth: external`; the shapes are
+`templates/runner-contract.schema.json` and `templates/gate-contract.schema.json`
+(`contract_version` 1).
+
+**Stated limit:** a process the round starts that outlives the round's
+process-group kill, or a round that rewrites the plugin's own files, is outside
+the runner's integrity check (a separate OS user per round would close it).
+
+**Deferred:** a systemd install, a relay session, API-key auth. The model-side
+fidelity check (`.github/workflows/fidelity-model.yml`) runs only when
+dispatched by hand.
+
 ## Install
 
 ```

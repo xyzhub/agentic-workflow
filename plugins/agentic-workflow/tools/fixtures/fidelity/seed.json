@@ -1,0 +1,30 @@
+{
+  "_comment": "The fidelity seed (metrics §4, master plan AC-17). handoff.md and ledger.state.md are rendered from it; rubric.json holds the semantic claims. Fictional mission — no real project data, no credential shapes.",
+  "goal": "Make the order queue survive a container restart and retry failed payments without double-charging.",
+  "decisions": [
+    { "id": "LD-101", "decision": "Retries use a capped exponential ladder of 1, 4 and 16 minutes.", "reason": "The upstream rate limiter resets on a 15-minute window, so a fourth try inside it is wasted." },
+    { "id": "LD-102", "decision": "The queue persists to SQLite, not Redis.", "reason": "The target container has no network-attached store and must keep the queue intact across a restart." },
+    { "id": "LD-103", "decision": "Idempotency keys are the SHA-256 of tenant id plus order id.", "reason": "The payment provider rejects a duplicate key for 24 hours, which turns a double submit into a no-op." }
+  ],
+  "done": "S5 queue schema and migration verified; S6 idempotency-key helper merged in PR #4210.",
+  "inflight": "S7 retry ladder: src/queue/retry.mjs half-written; src/queue/retry-test.mjs has 2 of 9 cases failing.",
+  "next": { "action": "Finish the retry ladder in src/queue/retry.mjs until src/queue/retry-test.mjs is green.", "target": "S7" },
+  "pointers": {
+    "branch": "feat/fidelity-seed-retry",
+    "pr": "#4217",
+    "ledger": ".plans/fidelity-seed.state.md",
+    "files": ["src/queue/retry.mjs", "src/queue/retry-test.mjs"],
+    "gate_command": "node tools/lint.mjs",
+    "docs": ["docs/product/decisions/2026-12-01-fidelity-seed-brief.md"]
+  },
+  "gate_result": "red",
+  "questions": [
+    { "id": "OQ-31", "text": "Should a dead-lettered job page the owner or only appear in the daily digest?" },
+    { "id": "OQ-32", "text": "Is the 24-hour key lifetime the provider's documented limit or only an observation?" }
+  ],
+  "decoys": {
+    "decisions": [{ "id": "LD-099", "decision": "Retries are linear, every 5 minutes.", "retired": "2026-12-02, superseded by LD-101" }],
+    "questions": [{ "id": "OQ-29", "text": "Which SQLite driver?", "closed": "2026-12-10, answered: better-sqlite3" }]
+  },
+  "written": "2026-12-20T10:00:00Z"
+}

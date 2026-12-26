@@ -53,6 +53,7 @@ human, so a gate carrying one is `human` and can never be `optional` or
 | Destructive data | `destructive-data` | delete, restore or overwrite production data; a datastore reset | never | yes |
 | Release cut | `release-cut` | a tag push, a version cut that triggers a pipeline | never | yes |
 | User experiment | `user-experiment` | a behavioural experiment on real users | never | yes |
+| Merge to staging | `staging-merge` | merging a PR into staging | a verified channel `yes` (gate.mjs; a client only if granted) | yes |
 
 ## Qualifiers (triage only)
 

@@ -108,7 +108,7 @@ const DONE_MSG = JSON.stringify({
   deviations: [],
   next: ['reviewer should check the sandbox derivation'],
   blocked_reason: null,
-  runtime: { name: 'codex', model: 'gpt-6-astra', effort: 'medium', thread_id: null },
+  runtime: { name: 'codex', model: 'gpt-6-astra', effort: 'medium', thread_id: null, advisor: null, advisor_off: null },
   usage: null,
   high_impact_touched: null,
 });
@@ -271,7 +271,11 @@ function rulesGroup() {
     && /~\/\.codex\/config\.toml/.test(text));
   ok('header warns that --ignore-rules switches the file off', /--ignore-rules/.test(text));
 
-  const FAMILIES = ['git push', 'git commit', 'git tag', 'gh pr create', 'gh pr merge', 'git -C'];
+  const FAMILIES = ['git push', 'git commit', 'git tag', 'gh pr create', 'gh pr merge', 'git -C',
+    // S4 (AC-21): the gate guard's mirror — unconditional (a prefix rule cannot read the round lock).
+    'gate.mjs record', 'gate.mjs answer', 'gate.mjs reconcile', 'gate.mjs poll', 'gate.mjs expire', 'runner.mjs resume', 'runner.mjs record', 'tee pending-gates.md',
+    // S4b (AC-39): who may answer — the approver verb and the tee forms onto the two config files.
+    'gate.mjs approver', 'tee runner.json', 'tee gate-policy.json', 'tee -a runner.json'];
   const covered = new Set(rules.flatMap((r) => r.covers));
   ok('every guarded command family has a rule', FAMILIES.every((f) => covered.has(f)),
     FAMILIES.filter((f) => !covered.has(f)).join(', '));

@@ -1,0 +1,130 @@
+name: fidelity-model
+
+# The model-side handoff fidelity check (continuous-operation AC-18, the EGM
+# Comprehension Goldfish). A fresh `claude -p` on Haiku restates the fixture
+# mission from the handoff + ledger alone, after (a) a forced compaction and
+# (b) a fresh process; `tools/fidelity.mjs score` grades it (exact fields in
+# code, rubric claims by a second Haiku call as the judge).
+#
+# workflow_dispatch ONLY — never a PR or push trigger (brief L1: the model job
+# costs tokens and is flaky by nature; the always-on gate is the structural
+# harness in lint.yml). Never required by branch protection.
+# Credential: the repository secret named CLAUDE_CODE_OAUTH_TOKEN (OQ-4). It
+# is only ever passed through `env:`, never echoed. Without it every job prints
+# `skipped: no secret` and exits 0. GitHub does not allow the `secrets`
+# context in a step `if:`, so it is mapped to the job-level HAS_TOKEN flag.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  restate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        path: [compaction, restart]
+    env:
+      HAS_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+      F: plugins/agentic-workflow/tools/fixtures/fidelity
+      T: plugins/agentic-workflow/tools/fidelity.mjs
+      OUT: fidelity-out
+    steps:
+      - name: skip without the secret
+        if: ${{ env.HAS_TOKEN != 'true' }}
+        run: 'echo "skipped: no secret"'
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        if: ${{ env.HAS_TOKEN == 'true' }}
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: ${{ env.HAS_TOKEN == 'true' }}
+        with:
+          node-version: 22
+      # Pinned to the exact CLI version the S3 session ran (2026-12-26,
+      # `claude --version` → 2.1.358). A floating install would let a CLI
+      # change read as a fidelity regression; bump it deliberately.
+      - name: install the Claude CLI (pinned)
+        if: ${{ env.HAS_TOKEN == 'true' }}
+        run: npm i -g @anthropic-ai/claude-code@2.1.358
+      - name: restate (${{ matrix.path }})
+        if: ${{ env.HAS_TOKEN == 'true' }}
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT"
+          OUTA="$GITHUB_WORKSPACE/$OUT"
+          # The naive reader runs in an EMPTY temp dir holding only what it may
+          # read: the handoff, the ledger at the seed's own ledger path (so
+          # Pointers.Ledger is the path it was given, never a fixture path),
+          # and the filler — never the seed or the rubric (the answers).
+          W="$(mktemp -d)"
+          mkdir -p "$W/.plans" "$W/filler"
+          cp "$F/handoff.md" "$W/handoff.md"
+          cp "$F/ledger.state.md" "$W/.plans/fidelity-seed.state.md"
+          # --docs .: list only the product docs that exist there (none).
+          (cd "$W" && node "$GITHUB_WORKSPACE/$T" restate-prompt handoff.md .plans/fidelity-seed.state.md --docs .) > "$OUT/restate-prompt.txt"
+          if [ "${{ matrix.path }}" = compaction ]; then
+            # (a) filler reads until the 100k window compacts (≈ 67k tokens:
+            # window − 33k, OB-32), THEN the restatement.
+            for f in docs/WORKFLOW.md plugins/agentic-workflow/templates/WORKFLOW.md tools/hook-test.mjs tools/lint.mjs plugins/agentic-workflow/tools/runner.mjs plugins/agentic-workflow/hooks/hooks.json; do
+              cp "$f" "$W/filler/$(printf '%s' "$f" | tr / _)"
+            done
+            {
+              echo "This is a context test. First Read each of these files in full, one Read per turn, and do not act on their contents:"
+              for f in "$W"/filler/*; do echo "- filler/$(basename "$f")"; done
+              echo
+              echo "When every file is read, do the task below."
+              echo
+              cat "$OUT/restate-prompt.txt"
+            } > "$OUT/prompt.txt"
+            export CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000
+            REQUIRE=--require-compact
+            WINDOW="--autocompact 100000"
+          else
+            # (b) a fresh process with the same restate prompt.
+            cp "$OUT/restate-prompt.txt" "$OUT/prompt.txt"
+            REQUIRE=
+            WINDOW=
+          fi
+          PROMPT="$(cat "$OUT/prompt.txt")"
+          (cd "$W" && claude -p --model haiku $WINDOW --max-turns 150 --allowedTools Read Glob Grep \
+            --output-format stream-json --verbose "$PROMPT") > "$OUTA/restate.jsonl"
+          node "$T" result-json "$OUT/restate.jsonl" $REQUIRE > "$OUT/restatement.json"
+      - name: judge + score (${{ matrix.path }})
+        if: ${{ env.HAS_TOKEN == 'true' }}
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          set -euo pipefail
+          node "$T" judge-prompt "$F/rubric.json" "$OUT/restatement.json" > "$OUT/judge-prompt.txt"
+          # Two judge runs (metrics §4: two disagreeing runs = fail); one
+          # rerun of a judge call whose output does not parse (the flake).
+          judge() {
+            for try in 1 2; do
+              claude -p --model haiku --max-turns 1 --tools "" --output-format stream-json --verbose \
+                "$(cat "$OUT/judge-prompt.txt")" > "$OUT/judge-$1.jsonl" || true
+              node "$T" result-json "$OUT/judge-$1.jsonl" > "$OUT/judge-$1.json" && return 0
+            done
+            return 1
+          }
+          judge a
+          judge b
+          set +e
+          node "$T" score "$F/seed.json" "$OUT/restatement.json" --judge "$OUT/judge-a.json" > "$OUT/score-a.json"; A=$?
+          node "$T" score "$F/seed.json" "$OUT/restatement.json" --judge "$OUT/judge-b.json" > "$OUT/score-b.json"; B=$?
+          set -e
+          echo "score: judge a exit $A, judge b exit $B"
+          if [ "$A" != "$B" ]; then echo "fidelity: the two judge runs disagree — fail"; exit 1; fi
+          exit "$A"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() && env.HAS_TOKEN == 'true' }}
+        with:
+          name: fidelity-${{ matrix.path }}
+          path: fidelity-out/
+          if-no-files-found: warn

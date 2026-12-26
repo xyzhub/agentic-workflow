@@ -15,7 +15,8 @@ the `researcher` directly — don't manufacture divergence that isn't needed.
 
 ## 1. The interview (light — the human may not know much yet)
 
-Ask via AskUserQuestion — **batched, 2–4 questions, one round preferred**, every
+Ask via AskUserQuestion (see §6.2 unattended-ask) — **batched, 2–4
+questions, one round preferred**, every
 question carrying candidate options drafted FROM the raw input (the human picks
 or corrects; free-text always available). A raw idea means the human is still
 discovering it, so keep it short:
@@ -42,7 +43,7 @@ The drafts land in a scratch note (e.g. `docs/product/framings.md`).
 ## 3. ONE choice
 
 Present the framings side by side (AskUserQuestion, pick-one; the owner-channel
-gate when away, §12): each as its bet + riskiest assumption + the case against.
+gate when away, §12; see §6.2 unattended-ask): each as its bet + riskiest assumption + the case against.
 The human picks one, or picks-and-merges. This is the only decision — no
 drip-feed. Record the choice and why.
 

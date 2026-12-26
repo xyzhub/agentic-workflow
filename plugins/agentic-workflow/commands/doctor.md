@@ -70,6 +70,10 @@ command, or "run `/agentic-workflow:doctor fix`").
     never by running `execpolicy check`, which returns `forbidden` in an
     untrusted repo and would report protection that is not live. A missing trust
     entry is **🔴, not 🟡**: the rules file is present but inert until trusted.
+- **Advisor** — rounds: off, or the model from `runner.json` `advisor.model`;
+  🟡 when the last `round:` line (`runner.mjs status --json` `rounds`) ends
+  `adv=off(<reason>)` — name the reason. Roles: the model per role from
+  `agents.mjs --json` `effective.advisor`, as configured (never 🟡).
 - **Owner channel** (§12) — if §10 records one: the named env vars resolve and
   the owner id is present. In `fix` mode, send a test message ("doctor test —
   reply not needed") and report whether the send succeeded; stale entries in
@@ -157,6 +161,17 @@ The profile is load-bearing and written once — verify it still tells the truth
   local file's `_Written:` stamp vs the newest `snapshots/*.md` beside it (older
   → 🟡, missing → ℹ️). Disclose: snapshots hold prompt excerpts (redacted, 0600,
   never tracked).
+- **Compaction window**: the §10 row and `.claude/settings.json`
+  `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW` vs the window this session runs under
+  (`$CLAUDE_CODE_AUTO_COMPACT_WINDOW`, which `hl_threshold` reads first).
+  Mismatch → 🟡, fix once: restart the session, or type `/autocompact 200000`.
+- **Runner** (only if `.claude/runner.json` exists): valid JSON, else 🔴;
+  `jq` on PATH, else 🔴 (rounds stop `75 creds-missing jq`); a login —
+  `claude -p` refused → 🔴 "not logged in" (skipped under `auth: external`);
+  token and signing key by NAME only — `git identity show` on macOS; on Linux
+  the `git config user.signingkey` path and whether `GH_TOKEN` is set, never a
+  value; state dir mode 0700, else 🔴; the last `round:` line and open gates
+  (`runner.mjs status`, `gate.mjs status` — its no-alert-channel warning → 🟡).
 
 ## 4. `fix` mode (explicit opt-in — mechanical, local, free repairs only)
 

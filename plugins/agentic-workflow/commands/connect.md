@@ -1,6 +1,6 @@
 ---
 description: Interactive setup with a proven round-trip before anything is recorded — the owner channel (telegram | slack), a remote work server (server <tailscale-host>) so heavy work (Docker, integration suites, builds) runs off the local machine, or a codex runtime (codex) so agents can be delegated to the Codex CLI under committed guardrails. Writes the §10 rows only after the tests pass.
-argument-hint: '[telegram | slack | server <tailscale-hostname> [--label a,b] [--name n] | server remove <name> | codex]'
+argument-hint: '[telegram | slack | approver owner|client | server <tailscale-hostname> [--label a,b] [--name n] | server remove <name> | codex]'
 allowed-tools: [Read, Write, Edit, Bash, Grep, Glob, AskUserQuestion, WebFetch]
 ---
 
@@ -117,6 +117,42 @@ Reuse skips setup, never proof — the round-trip test always runs.
 What was configured, what the round-trip proved (send ✅ / inbound ✅ with
 which identity), the files touched, and — if anything failed — exactly where
 in the step-by-step it stopped and the manual fix.
+
+## Approver route — `/agentic-workflow:connect approver owner|client`
+
+Who may answer a runner gate (`tools/gate.mjs`, §12). Ids and public keys are
+not secrets; tokens stay in env, by NAME.
+
+1. **Channels** — each `runner.json` `approver.channels[]` entry carries a
+   `route` (`owner` or `client`): Slack / Telegram `{ kind, route, token_env,
+   chat_env }` (set up above), or the generic `http` channel `{ kind: "http",
+   route, url_env, token_env, owner_keys, client_keys }` whose keys are
+   `{ id, ed25519 }` public keys — an answer counts only when signed by one
+   (`node ${CLAUDE_PLUGIN_ROOT}/tools/gate.mjs --help`). An http channel
+   carries no alerts: with no Slack / Telegram `owner` channel, stop alerts
+   land only in the state dir's `alerts.log` (`gate.mjs status` warns).
+2. **Ids** — `owner_ids`; for `client` also `client_ids` and `client_may`
+   (`decision`, `staging-merge` only: production merge, deploy, spend and
+   publish stay the owner's).
+3. **Answers** — tell the owner, one line each:
+   - ✅ / Telegram **Yes** / `yes` / a signed http `yes` → yes
+     (`acknowledged` on an owner-only class: fire it yourself).
+   - ❌ / **No** / `no <reason>` → no.
+   - ✋ / **Hold** / `hold` → stays open, no reminders, no expiry, until yes or no.
+4. **Write + round-trip** (attended only): `gate.mjs approver --set '<the
+   approver JSON>'` (refuses while a round holds the lock), then one
+   `gate.mjs open --class decision --what "approver round-trip"` test gate
+   answered by the configured id on each configured channel (`gate.mjs
+   poll`, then `gate.mjs status <id>`). Passed → fill the §10 **Owner
+   channel** clause "approver route (`runner.json`)"; failed → restore the
+   previous approver.
+5. **Unattended** (`/agentic-workflow:run`'s parent while a round is live, or any round):
+   write nothing; print, for the owner to run at the shell,
+   `node ${CLAUDE_PLUGIN_ROOT}/tools/gate.mjs approver --set '<the approver JSON>'`.
+
+`.claude/gate-policy.json` (optional, owner-written) names an answerer per
+gate type; with no file every type is `owner`, and this version records a
+`rule` / `agent:` entry without acting on it (`gate.mjs policy show`).
 
 
 ---

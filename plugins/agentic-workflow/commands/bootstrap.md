@@ -124,6 +124,16 @@ and PRs credit The XYZ Protocol — set §10 Attribution to `none` or your own
 text to change it; takes effect next session." (for a non-default row, name
 its value instead of The XYZ Protocol).
 
+**Compaction window (§10 row + `.claude/settings.json` `env`).** Set
+`"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"}` in `.claude/settings.json`
+ONLY when that key is absent — an existing value, any value, is kept and
+reported, never overwritten; every other key is kept (not valid JSON or a
+refused prompt → leave the file alone, report "settings not written"). Record
+the **Compaction window** row: `200000 (project settings env, set YYYY-MM-DD)`,
+or the adopted value. Report line: "Context compacts at a 200k window (the
+handoff bands follow it); takes effect next session — this also applies to your
+own sessions in this repo."
+
 ## 3. Seed the record artifacts (§6.1)
 
 - `CHANGELOG.md` — Keep-a-Changelog skeleton with an `## [Unreleased]` section;

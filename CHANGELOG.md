@@ -4,7 +4,7 @@ All notable changes to the Agentic Workflow plugin marketplace are recorded
 here, in [Keep a Changelog](https://keepachangelog.com/) format. This repo
 has no tags — each version-stamped commit on `main` IS the release.
 
-## [Unreleased]
+## [1.70.0] — 2026-12-26
 
 ### Added — doctor reports which GitHub token `gh` uses in a project
 - `/agentic-workflow:doctor` now checks, in a repo set up with `git-identity`,
@@ -14,6 +14,89 @@ has no tags — each version-stamped commit on `main` IS the release.
 - New `templates/gh-project-token.sh`: a `gh` wrapper that, inside a
   `git-identity` repo, runs `gh` with that repo's token and is plain `gh`
   everywhere else. The doctor's fix line installs it.
+
+### Added — continuous operation: run a project 24/7 on one container
+- **`commands/run.md`** (`/agentic-workflow:run [status|stop|pause]`): a thin
+  parent that starts one fresh `claude -p` round per unit of work and waits
+  with zero model turns between rounds. `resume` is a human act at the shell.
+- **`tools/runner.mjs`**: `next` / `round` / `wait` / `stop` / `pause` /
+  `resume` / `status`, plus `begin` / `classify` / `record` for a supervisor
+  that runs the turn itself, with `auth: external`. Daily token cap (5M),
+  crash-loop, no-progress and idle backoff. Per-project credentials preflight
+  (`75 creds-missing`). An integrity digest over who may answer, the answer
+  store and the counters: a round that changes them ends `30 state-tampered`.
+- **`tools/gate.mjs`**: gates answered only by an allow-listed reply on the
+  channel, verified at the source: Slack, Telegram, or the new **`http`
+  channel** (an Ed25519-signed answer by a key listed in `runner.json`). Owner
+  or client route, `hold`, 72 h expiry, an append-only answer store, and
+  `reconcile` after a tamper stop. Optional **`.claude/gate-policy.json`**
+  (per-type answerer; v1 records `rule` / `agent:` entries and still asks the owner).
+- **`tools/redact.mjs`**, **`tools/fidelity.mjs`** (+ `tools/fixtures/fidelity/`),
+  **`hooks/lib/gate-guard.sh`**, **`templates/runner-config.json`**,
+  **`templates/runner-contract.schema.json`** and **`templates/gate-contract.schema.json`**
+  (both at `contract_version: 1`), **`templates/gate-policy.schema.json`**, the
+  harnesses `tools/runner-test.mjs`, `tools/gate-test.mjs`, `tools/fidelity-test.mjs`,
+  and **`.github/workflows/fidelity-model.yml`** (the model-side fidelity check,
+  `workflow_dispatch` only).
+- README `## Run 24/7`; runbook `## Unattended run` (per-round record, keeping
+  `/agentic-workflow:run` alive, Linux key and token create / rotate / revoke); doctor **Runner**
+  and **Compaction window** bullets.
+### Changed
+- **Handoff threshold**: `hl_threshold` is now window − 33,000 tokens (was
+  window × 95 %), from OB-32's observed auto-compaction point. The handoff gate
+  is mode-aware (an unattended round ends cleanly; a managed session gets the
+  managed copy). The 200k window is set in project settings `env` by
+  bootstrap / sync.
+- **WORKFLOW.md**: §5 unattended-ask rule, §6.2 pointer and the 15 ask sites;
+  §10 Compaction window and Runner rows; §12 clauses.
+- **Agent registry**: `effective.advisor` per role (`agents.mjs --json`), a
+  contract change for wrappers. Mission ledgers gain `Correctives:`.
+- **`templates/codex.rules` §7**: the gate and runner verbs a Codex run may
+  never use (record / answer / approve / reconcile / poll / expire / approver).
+- Wording: "a wrapper" replaces a named app in `tools/agents.mjs` and
+  `templates/WORKFLOW.md`.
+### Security (final pass, S5)
+- A gate binds only when the shown text is EXACTLY its 4–5 line question plus
+  the fixed trailer; a forged outbox line is never sent. Characters that hide
+  or split lines are refused. `<url|url>` links and `:octagonal_sign:` read
+  back from Slack are normalised.
+- After a hold, an http `yes` counts only when signed later than the hold;
+  `answered_at` must be ISO-8601 UTC. Stated limit: `held` carries no signed
+  time in contract version 1, so once the server stops serving the hold the
+  bar is the time the runner recorded it.
+- A forged `acted` after the begin-time baseline is voided at reconcile; a
+  re-verified http answer keeps its `acted` (no second launch).
+- `gate.mjs expire` refuses unknown options, and the guard blocks `expire …
+  --force` with anything between (a flag spelled through a shell variable,
+  `expire $F`, stays a stated limit: the guard reads command text). Always:
+  `rm` / `mv` of the runner's STOP or TAMPERED file, in any path spelling.
+  Unattended: `>` / `>|` / `>>` / `tee` / `sed -i` / `cp` / `mv` / `ln` onto
+  `runner.json` or `gate-policy.json` under `.claude/`, or as a bare, `./` or
+  `../` name after a `cd`; copying FROM them stays open. Blank or invisible
+  filler characters are refused in a gate question and stripped by `open`.
+  `gate.mjs status` warns when no Slack / Telegram owner channel exists (http
+  only: no stop alerts).
+- Every configured channel token is scrubbed by value from gate output and
+  alerts, whatever its env var is named.
+### Deferred
+- Per L1: the systemd / LXC install, the relay session, any local answer
+  surface, and API-key auth. AC-16 (a plugin-read allow hook) is struck: P0
+  probe (b) saw no plugin-file read refusal.
+### Probe facts (brief `## P0 probe record` and `## Advisor probe record`)
+- (a) Project settings `env` reaches hooks (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`).
+- (b) Plugin-file reads succeed in `-p` children and background subagents (2.1.311).
+- (c) A background child's exit wakes the parent (7 s and 17 s after exit).
+- (d) Scheduled fire vs typed prompt: not run; answers come only from the channel.
+- (e) `continue:false` under `-p` stops after the tool ran; the runner keys on
+  the last `result` event's `terminal_reason`.
+- (f) The budget flag is `--max-budget-usd`.
+- OB-32: auto-compaction at ≈ window − 33k (166k of 200k), not window × 95 %.
+- S1b live round: the slash command alone + rules via `--append-system-prompt` works.
+- Advisor: the option is `--advisor <model>`; two launch rejections are
+  retried once without it (`adv=off(rejected)`); a below-rank pairing runs
+  without it (`off(below-rank)`); a subagent can consult; advisor tokens are
+  only in `modelUsage`; a user `advisorModel` attaches one unless
+  `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`, which also silences `--advisor`.
 
 ## [1.69.1] — 2026-10-25
 ### Fixed — handoff gate blocked at 39 % context

@@ -25,14 +25,30 @@
 #                           and subagent hand-backs can sit 300–700 KB past the
 #                           last usage line); empty on ANY failure (no jq, no
 #                           usage line, shape drift).
-#   hl_threshold          → the auto-compact point in tokens:
-#                           CLAUDE_CODE_AUTO_COMPACT_WINDOW (else HL_DEFAULT_WINDOW)
-#                           × CLAUDE_AUTOCOMPACT_PCT_OVERRIDE (else HL_DEFAULT_PCT) / 100.
-#   hl_unit_threshold U   → tokens: hl_threshold; bytes: HL_URGENT_BYTES × 100 / 85.
+#   hl_model TRANSCRIPT   → .message.model of the last non-sidechain assistant
+#                           line (same tails as hl_tokens); empty when absent.
+#   hl_threshold [TRANSCRIPT] → the auto-compact point in tokens: effective window
+#                           − HL_DEFAULT_RESERVE, or window × a valid
+#                           CLAUDE_AUTOCOMPACT_PCT_OVERRIDE / 100. Window, first
+#                           valid (numeric, > the reserve): env
+#                           CLAUDE_CODE_AUTO_COMPACT_WINDOW → project then user
+#                           settings .env.CLAUDE_CODE_AUTO_COMPACT_WINDOW → project
+#                           then user .modelSettings[hl_model].autoCompactWindow
+#                           (skipped with no model) → project then user
+#                           .autoCompactWindow → HL_DEFAULT_WINDOW. Project =
+#                           ./.claude/settings.json, user = $HOME/.claude/settings.json.
+#                           No argument → the caller's $TRANSCRIPT.
+#   hl_unit_threshold U [T] → tokens: hl_threshold T; bytes: HL_URGENT_BYTES × 100 / 85.
+#   hl_unattended         → 0 when AGENTIC_WORKFLOW_UNATTENDED=1 or a live runner
+#                           round lock exists for the cwd (<git common dir>/
+#                           agentic-workflow/runner/lock; the bash port of
+#                           runner.mjs lockStale). Not scoped to the round's
+#                           process tree: while a round is live every session of
+#                           the repo is unattended.
 #   hl_band TRANSCRIPT    → "band size unit": band none|advisory|urgent; tokens
 #                           when readable (advisory ≥ 70 %, urgent ≥ 85 % of the
 #                           threshold), else bytes against the byte bands.
-#   hl_fresh SID CUR UNIT → 0 when THIS session's `.handoff` marker exists (written
+#   hl_fresh SID CUR UNIT [T] → 0 when THIS session's `.handoff` marker exists (written
 #                           ONLY by handoff-gate on a Write/Edit to HL_HANDOFF), the
 #                           file exists with a `_Written:` line, and CUR − the
 #                           recorded size ≤ 10 % of the threshold in the same unit.
@@ -67,8 +83,8 @@
 # "tool_result",…}]}} — a tool_result array is a tool echo, not a request; isMeta
 # lines are skipped. Any other shape → byte fallback, never an error.
 
-HL_DEFAULT_WINDOW=1000000 # Assumed (fails toward NOT blocking); OB-32 confirms
-HL_DEFAULT_PCT=95         # Assumed; OB-32 confirms
+HL_DEFAULT_WINDOW=1000000 # Assumed (fails toward NOT blocking)
+HL_DEFAULT_RESERVE=33000  # compaction fires at ≈ window − 33k (OB-32, 2026-11-09: pre_tokens 166,703 at 200k)
 HL_ADVISORY_PCT=70
 HL_URGENT_PCT=85
 HL_ADVISORY_BYTES=3700000 # = handoff-budget.sh ADVISORY_BYTES (harness pins both)
@@ -79,6 +95,22 @@ HL_REPARSE_BYTES=65536    # the gate re-parses only after ≥ 64 KiB of growth
 HL_FAIL_OPEN=6            # the 6th consecutive block degrades to a nudge (5 blocks)
 
 hl_num() { case "$1" in '' | *[!0-9]*) return 1 ;; esac; return 0; }
+
+hl_unattended() {
+  [ "${AGENTIC_WORKFLOW_UNATTENDED:-0}" = 1 ] && return 0
+  local g l pid start round holder lease now
+  g=$(git rev-parse --git-common-dir 2>/dev/null) || return 1
+  [ -n "$g" ] && [ -f "$g/agentic-workflow/runner/lock" ] || return 1
+  read -r pid start round holder lease 2>/dev/null < "$g/agentic-workflow/runner/lock" || return 1
+  if [ -z "$holder" ] || [ "$holder" = - ]; then
+    hl_num "$pid" && [ "$pid" -gt 0 ] || return 1
+    kill -0 "$pid" 2>/dev/null # the runner and this hook run as the same user
+  else
+    hl_num "$lease" || return 1
+    now=$(date +%s) || return 1
+    [ "$lease" -gt $((now * 1000)) ]
+  fi
+}
 
 hl_canon() {
   local p=$1 rest="" d
@@ -177,22 +209,61 @@ hl_tokens() {
   done
 }
 
+hl_model() {
+  [ -f "$1" ] && [ -r "$1" ] || return 0
+  local t n
+  for n in "$HL_TAIL_BYTES" "$HL_TAIL_MAX_BYTES"; do
+    t=$(tail -c "$n" "$1" 2>/dev/null | jq -Rr '
+        fromjson? | select(type == "object" and .type == "assistant" and ((.isSidechain // false) | not))
+        | .message.model | select(type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._:\\[\\]-]*$"))' 2>/dev/null | tail -1)
+    [ -n "$t" ] && { printf '%s' "$t"; return 0; }
+  done
+}
+
+# A window is valid when it is plain digits (no leading zero: $(( )) reads
+# those as octal) and larger than the reserve.
+hl_window_ok() { hl_num "$1" && [ "${1#0}" = "$1" ] && [ "${#1}" -le 12 ] && [ "$1" -gt "$HL_DEFAULT_RESERVE" ]; }
+
+hl_window() {
+  local model=$1 proj=.claude/settings.json user="${HOME:+$HOME/.claude/settings.json}" w f q
+  w=${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}
+  hl_window_ok "$w" && { printf '%s' "$w"; return 0; }
+  for q in env model top; do
+    [ "$q" = model ] && [ -z "$model" ] && continue
+    for f in "$proj" "$user"; do
+      [ -n "$f" ] && [ -f "$f" ] && [ -r "$f" ] || continue
+      case $q in
+        env) w=$(jq -r '.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW // empty | tostring' "$f" 2>/dev/null) ;;
+        model) w=$(jq -r --arg m "$model" '.modelSettings[$m].autoCompactWindow // empty | tostring' "$f" 2>/dev/null) ;;
+        top) w=$(jq -r '.autoCompactWindow // empty | tostring' "$f" 2>/dev/null) ;;
+      esac
+      hl_window_ok "$w" && { printf '%s' "$w"; return 0; }
+    done
+  done
+  printf '%s' "$HL_DEFAULT_WINDOW"
+}
+
 hl_threshold() {
-  local w=${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-} p=${CLAUDE_AUTOCOMPACT_PCT_OVERRIDE:-}
-  { hl_num "$w" && [ "$w" -gt 0 ]; } || w=$HL_DEFAULT_WINDOW
-  { hl_num "$p" && [ "$p" -gt 0 ] && [ "$p" -le 100 ]; } || p=$HL_DEFAULT_PCT
-  printf '%s' $((w * p / 100))
+  local tr=${1-${TRANSCRIPT:-}} w p
+  w=$(hl_window "$(hl_model "$tr")")
+  hl_window_ok "$w" || w=$HL_DEFAULT_WINDOW
+  p=${CLAUDE_AUTOCOMPACT_PCT_OVERRIDE:-}
+  if hl_num "$p" && [ "${p#0}" = "$p" ] && [ "${#p}" -le 3 ] && [ "$p" -gt 0 ] && [ "$p" -le 100 ]; then
+    printf '%s' $((w * p / 100))
+  else
+    printf '%s' $((w - HL_DEFAULT_RESERVE))
+  fi
 }
 
 hl_unit_threshold() {
-  if [ "$1" = tokens ]; then hl_threshold; else printf '%s' $((HL_URGENT_BYTES * 100 / 85)); fi
+  if [ "$1" = tokens ]; then hl_threshold "${2-${TRANSCRIPT:-}}"; else printf '%s' $((HL_URGENT_BYTES * 100 / 85)); fi
 }
 
 hl_band() {
   local tok thr b
   tok=$(hl_tokens "$1")
   if [ -n "$tok" ]; then
-    thr=$(hl_threshold)
+    thr=$(hl_threshold "$1")
     if [ $((tok * 100)) -ge $((thr * HL_URGENT_PCT)) ]; then printf 'urgent %s tokens' "$tok"
     elif [ $((tok * 100)) -ge $((thr * HL_ADVISORY_PCT)) ]; then printf 'advisory %s tokens' "$tok"
     else printf 'none %s tokens' "$tok"
@@ -208,7 +279,7 @@ hl_band() {
 }
 
 hl_fresh() {
-  local sid=$1 cur=$2 unit=$3 he hs hu thr m
+  local sid=$1 cur=$2 unit=$3 tr=${4-${TRANSCRIPT:-}} he hs hu thr m
   [ -n "$HL_HANDOFF" ] && [ -f "$HL_HANDOFF" ] || return 1
   grep -q '^_Written: ' "$HL_HANDOFF" 2>/dev/null || return 1
   m=$(hl_mark "$sid" handoff) || return 1
@@ -218,7 +289,7 @@ hl_fresh() {
   # Unit drift (marker in tokens, now bytes, or back): the sizes are not
   # comparable — fail toward NOT blocking; the marker + stamped file suffice.
   [ "$hu" = "$unit" ] || return 0
-  thr=$(hl_unit_threshold "$unit")
+  thr=$(hl_unit_threshold "$unit" "$tr")
   [ $((cur - hs)) -le $((thr / 10)) ]
 }
 

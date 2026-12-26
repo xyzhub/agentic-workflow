@@ -111,6 +111,8 @@ checkpoint against the §6 done-means line.
   Under the codex adapter, report `blocked` with `blocked_reason: deviation: …`
   (the distillate enum has no `deviation` value).
 
+When an advisor tool is available, consult it once before you report done.
+
 ## Verify in a real client, then hand off
 
 Credentials and per-surface sign-in flows come from the §10 **Test users**

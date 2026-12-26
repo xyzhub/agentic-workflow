@@ -54,6 +54,39 @@ and recommends; the human fires them (§11).**_
   how to verify · data/migration caveats (a rollback that crosses a
   non-additive migration is not a rollback — flag it)._
 
+## Unattended run
+_Fill this when the project runs under `/agentic-workflow:run`._
+
+**Record per round** (one row, append-only): round id · start/end UTC · wall
+seconds · unit done · tokens (from the `round:` line's `tokens=`) · compactions
+and restarts in the round (cause) · handoff writes and their latency · gate
+events (type, route, request → answer latency) · budget stops (which, value,
+approver told y/n) · owner corrections about lost context — tagged by a human
+reader, **must be 0** · the fidelity score at each compaction or restart.
+
+**What keeps `/agentic-workflow:run` alive:** nothing restarts it (no supervisor in v1). It
+lives in an interactive `claude` session inside `tmux` on the container. After
+a reboot, a crash, or a parent that ended on its handoff gate, re-attach and
+type `/agentic-workflow:run` again: state is in the runner's state dir and the
+ledgers, and a stale lock is reclaimed. It is down when `runner.mjs status`
+shows no round since the last due time. While a round holds the lock every
+session in this repo counts as unattended: pause the runner before working
+here by hand. With only an `http` approver channel, stop alerts land only in
+the state dir's `alerts.log`; add a Slack or Telegram owner channel.
+
+**Linux credentials** (per project; both files readable only by the runner's
+user; never paste a value into a tracked file, ledger or log):
+- Create: `ssh-keygen -t ed25519 -N '' -f <key file>`, `chmod 600 <key file>`;
+  `git config gpg.format ssh`, `git config user.signingkey <key file>`,
+  `git config commit.gpgsign true`; add `<key file>.pub` as a signing key on
+  the agent's GitHub account. Make a fine-grained token for this one repo, put
+  the line `GH_TOKEN=<token>` in `<env file>`, `chmod 600 <env file>`, and load
+  it (`set -a; . <env file>; set +a`) in the shell that starts `claude`.
+- Rotate: make the new key or token, swap it in (`git config user.signingkey
+  <new key file>` / edit `<env file>`), restart the session, then revoke the old.
+- Revoke: delete the signing key and the token on GitHub, then delete
+  `<key file>` and the line in `<env file>`.
+
 ## On-call & escalation
 _Who to reach, in what order, and when to escalate. Keep it current — a wrong
 contact here is the failure the stale-doc rule exists to catch. Names/handles/

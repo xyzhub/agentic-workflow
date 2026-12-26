@@ -277,7 +277,7 @@ Shipped by this plugin as hooks. Advisory except where marked:
 | `git commit` / `gh pr create` / `gh pr merge` | **Beat-enforcer** (governance, `PreToolUse`) — the same nudge at the closing action, but with **no due-ness scan yet**: it reports the **first** not-started beat outright, so it can name one that is held or behind unfinished work (the due-ness port is pending); advisory, never blocks |
 | After a compaction | **Compact-resume** (governance) — on `SessionStart` with matcher `compact` only, injects a directive (≤6 lines) and is **never silent** (OQ6): active mission ledger → re-read the ledger and the last handoff **verbatim**; no ledger → names the freshest of the local handoff, `docs/product/session-handoff.md` and this session's snapshot (a snapshot is labelled mechanical — re-read the agent handoff too) and re-reads it verbatim with freshness stated — its `_Written:` provenance stamp preferred over file mtime; **CURRENT** only if provably newer than the transcript's last append, else **SUSPECT** (older than the transcript's last append, or the transcript is missing/unreadable — fail closed): treat the handoff as a lead, not the truth, and verify against `git log`/`git status` before trusting its **Next**; neither record exists → names `git log -5`, `git status`, `.remember/now.md` and tells the agent to report the gap to the human, never to author a handoff on the spot; never blocks |
 | Before a compaction | **Pre-compact snapshot** (governance, `PreCompact`, both triggers) — first writes this session's mechanical snapshot `<git dir>/agentic-workflow/snapshots/<session>.md` (worktrees, active ledger + `Next up:`, open PRs via `gh` bounded at 3 s, last 5 user requests, last assistant text; secrets redacted, 0600, never tracked); a manual `/compact` **BLOCKS** until this session has written its handoff (override: `/compact --force-compact` or `AGENTIC_WORKFLOW_COMPACT_FORCE=1`); auto-compaction is never blocked. Body: `hooks/lib/pre-compact.sh` |
-| Tool call | **Handoff gate** (governance, `PreToolUse`, every tool) — at the urgent band (≥85% of the auto-compact point: `CLAUDE_CODE_AUTO_COMPACT_WINDOW` × `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, assumed 1,000,000 × 95% when unset; byte band as fallback) with no handoff written by this session, **BLOCKS** every tool except Read/Grep/Glob/AskUserQuestion, `/agentic-workflow:handoff`, its Bash lines and the Write/Edit of the local handoff; the block names path, branch and time; fails open to a nudge after 5 blocks; never engages outside a git work tree. Body: `hooks/lib/handoff-gate.sh` |
+| Tool call | **Handoff gate** (governance, `PreToolUse`, every tool) — at the urgent band (≥85% of the auto-compact point: effective window − 33,000 (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`, else settings; 1,000,000 when unset); byte band as fallback) with no handoff written by this session, **BLOCKS** every tool except Read/Grep/Glob/AskUserQuestion, `/agentic-workflow:handoff`, its Bash lines and the Write/Edit of the local handoff; the block names path, branch and time; fails open to a nudge after 5 blocks (managed only); never engages outside a git work tree. Body: `hooks/lib/handoff-gate.sh` |
 | Session start | **Conform-check** (governance, `SessionStart` matcher `startup|resume` — never `compact`) — runs the plugin's `tools/conform.mjs --brief` against the cwd: a versioned ladder of structural expectations (protocol stamp vs installed plugin; §10 **Staging** / **Issue tracker** rows; active ledgers carrying `Estimate:` / `Sessions used:` and exactly one `Next up:`; `docs/product/roadmap.md` as the epic view; a generated (not hand-written) backlog view; `tools/catalog.mjs` present and current; the `docs/product/catalog/` files; the §10 **Ceremony profile** row and §10.2 table, checked by `tools/ceremony.mjs check` — a `proposed` profile passes; the §10 **Attribution** row and its `.claude/settings.json` mirror). Gaps → a ≤3-line advisory naming the count, the first gap, and `/agentic-workflow:sync`, which applies the SAME ladder; silent when the cwd is not adopted, when conformant, when node/the script is missing; once per session; filesystem-only; never blocks. *Incident (2026-08-19):* a project adopted on v1.43 ran on v1.46 with ledgers that lacked the budget fields — the overrun stop could not fire — and nothing said so |
 | Session start | **Obligations-due** (governance, `SessionStart` matcher `startup|resume` — never `compact`: compact-resume owns that beat, and the two directives must not compete) — grep-counts unticked `- [ ] OB-` rows in `.plans/OBLIGATIONS.md` plus unticked `- [ ]` rows inside any mission ledger's `## Closing` section, and injects a ≤3-line advisory naming both counts, the oldest unticked row (register first — it is append-only, so its first unticked row waited longest; bounded to 140 characters), and `/agentic-workflow:settle`; **grep-only, no network** — it never runs `gh` and probes no row's condition (the real probes live in `/agentic-workflow:settle`, `/agentic-workflow:end`, and `/agentic-workflow:check`); four silencers exactly: no register and no `## Closing` block anywhere → silent, zero unticked rows → silent, once per session (a silent dispatch does not consume the session's one advisory), always exit 0 on every path; advisory, never blocks |
 | Foreign runtime (`codex`, `claude-p`) | A `claude-p` child is Claude Code bounded by `--restricted` + an allowlist (§9). Inside a `codex` run **none of the rows above fire** (Claude hooks fire only on Claude tool calls). Codex parity is two things: the **execpolicy rules file** (`templates/codex.rules`, deployed to `<repo>/.codex/rules/agentic-workflow.rules` — inert until `/agentic-workflow:connect codex` trusts the repo in `~/.codex/config.toml`) whose literal `prefix_rule` tokens forbid push / commit / tag / `gh pr create` / `gh pr merge` / `git -C`, the wrapper/prefix bypasses (`sh|bash|zsh -c`, `env`, `command`, `nohup`, `xargs`, `timeout`, `git -c …`, `gh api`), and the **sandbox mode** the adapter derives from the role's `tools:` (read-only / workspace-write; network for builders only); the distillate's `high_impact_touched` replaces the docs-reminder. **NOT replicated:** the §14 publish-host guards — inside Codex, `tools/publish-gate.mjs claim`'s refusal is the ONLY mechanical publish check; a networked builder is a named gap (OB-17, #81) |
@@ -482,8 +482,17 @@ mechanical half):
   not run writes `gate <id> optional, not run — ceremony (…)` via `--log
   --not-run`; any other cell runs the gate; a gate with no §10.2 row runs.
   <!-- /rule -->
+- **Unattended ask (§6.2).**
+  <!-- rule: unattended-ask -->
+  Under `AGENTIC_WORKFLOW_UNATTENDED=1` no command may wait on a human
+  in-session: `AskUserQuestion` is unavailable; a decision is opened with
+  `node ${CLAUDE_PLUGIN_ROOT}/tools/gate.mjs open --class decision …`, its id
+  recorded in the ledger, and the round ENDS; the next round reads the answer. Commands whose purpose is an
+  interactive setup (`adopt`, `bootstrap`, `connect`, `sync`, `tune`, `welcome`,
+  `doctor fix`) never run unattended — `runner.mjs next` never picks them.
+  <!-- /rule -->
 
-  These five rules have ONE prose home — this §5, each fenced
+  These six rules have ONE prose home — this §5, each fenced
   `<!-- rule: <id> -->`; everywhere else in the plugin is a one-line pointer
   (`(§5 LA-n)`) or a byte-identical `<!-- rule-copy: <id> -->` block, and
   `tools/lint.mjs` (`checkRuleDedup`) fails a second prose statement outside the
@@ -882,6 +891,9 @@ writes it, and a document the caller composes out of a subagent's distillate
 sits one paraphrase further from the source files. This is discipline, not a
 gate — nothing checks it for you.
 
+**Unattended asks.** A round under `AGENTIC_WORKFLOW_UNATTENDED=1` never waits
+on a human in-session — the rule is §5 `unattended-ask`.
+
 **Delegated reads.** The read side binds the driving session too — interactive
 work included, not just missions. Before pulling a large file or corpus into
 the window, ask whose window the reading belongs in: when what you need is a
@@ -1042,6 +1054,7 @@ concrete values.
 | **Remote executor** (optional) | _(`ssh <alias> · repo at <path> · sync: push + fetch` — heavy work (Docker via the docker context, integration suites, builds) runs on this server while the session stays local; set up by `/agentic-workflow:connect server <tailscale-host>`, probed by `/agentic-workflow:doctor`. Pushed-branch-tip only, never a dirty tree (LA-8). This single-row legacy form equals a default executor named `default` in §10.1; a fleet lives in §10.1 instead. `none` (or absent) → everything local)_ |
 | **Runtimes** | _(which agent runtimes this repo can spawn. `claude` (the Agent tool) is always the default. `codex: connected` once the repo is trusted in `~/.codex/config.toml` and `.codex/rules/agentic-workflow.rules` is committed (via `/agentic-workflow:connect codex`); `codex: not connected` otherwise. A role runs on Codex only when its tune or a brief's `runtime:` field names it — read-only roles get a network-off sandbox, builder roles get workspace-write. `claude-p` (Haiku preset rows, `tools/run-claude.mjs`) needs only `claude`. `claude only` → no foreign runtime configured)_ |
 | **Tune preset** | _(`<name> (applied YYYY-MM-DD)` — `lean` · `balanced` · `rigorous` · `unattended` · `isolated`, set by bootstrap/adopt or `/agentic-workflow:tune preset`; unanswered → `balanced (default, applied YYYY-MM-DD)`; readers take the first token as the name)_ |
+| **Compaction window** | _(`200000 (project settings env, set YYYY-MM-DD)` — `.claude/settings.json` `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW`, written by bootstrap/sync only when absent; it also reaches the owner's own sessions in this repo; the handoff bands follow it. `none` → Claude Code defaults)_ |
 | **Test users / auth access** | _(`docs/AUTH.md` — seeded dev/staging app credentials, per-surface sign-in flows, AND the access recipes for DBs/remote servers (`templates/auth.md`): agents read it instead of asking or digging through transcripts. Seed-derived values only; everything real by env NAME; production never. `none` → nothing to authenticate to)_ |
 | **Browser verification** | _(how agents drive a real browser: `node ${CLAUDE_PLUGIN_ROOT}/tools/browse.mjs` (skill `browse`) when `TYPESAFE_API_KEY` is set — launched Chrome, `--cdp <url>` to a running Chromium incl. BrowserOS neo, or `step` hand-back for Claude-only surfaces; else Bash-driven Playwright. Secrets by reference from the Test users row)_ |
 | **Deploy + live-verify** | _(how it ships and how you confirm on the deployed instance)_ |
@@ -1051,7 +1064,7 @@ concrete values.
 | **Memory/recall store** (optional) | _(semantic memory MCP if one exists — an accelerator only; the repo record stays the system of record)_ |
 | **Version pin** | _(the file and key this project bumps on release — e.g. `package.json` `version`, `pyproject.toml` `project.version`, a plugin manifest. `none` → the project pins no version, and the mission-close `version bumped + stamped` row fires with "no version named" as its evidence — that row's condition is its own CHANGELOG entry, never this key; this row only records WHERE to bump when there is something to bump)_ |
 | **Attribution** | _(`commit: <v> · pr: <v>` — `<v>` is `default` · `none` · a backticked custom text (a literal `\n` inside the backticks is a newline); a bare `default` or `none` sets both. `default` = `Generated with The XYZ Protocol` on commits and PRs; `none` → no attribution line. An absent row or this unfilled placeholder reads as `default`. Claude Code applies it through the project's `.claude/settings.json` `attribution` key (bootstrap/adopt/sync write it; `none` → empty strings); every other writer — plugin tools, a non-Claude runtime — reads this row via `tools/attribution.mjs resolve`)_ |
-| **Owner channel** (§12) | _(private DM only — transport (Telegram bot / Slack), the send template with env-var NAMES for token + chat id (never values), the owner's user id for inbound verification, and how callbacks arrive (Telegram: getUpdates polling; Slack: interactivity endpoint, else text fallback). `none` → harness push notifications, else status page only)_ |
+| **Owner channel** (§12) | _(private DM only — transport (Telegram bot / Slack), the send template with env-var NAMES for token + chat id (never values), the owner's user id for inbound verification, and how callbacks arrive (Telegram: getUpdates polling; Slack: interactivity endpoint, else text fallback). `none` → harness push notifications, else status page only; approver route (`runner.json`))_ |
 | **Portfolio** (§13, optional) | _(path or remote of the registry repo this venture is registered in; `none` if standalone)_ |
 | **Catalog** | _(`docs/product/catalog/` — the default: derived `api.md` + `data-model.md` via `tools/catalog.mjs`, curated `features.md` (§6.1). `none — <why>` ONLY for a repo with nothing to derive and no marketable surface (a markdown-only plugin, a pure library); the conform ladder then skips the catalog gaps)_ |
 | **Issue tracker** | _(the queue's system of record — e.g. `GitHub Issues via gh`; `/agentic-workflow:groom` probes it, `/agentic-workflow:next` reads it, `/agentic-workflow:mission`/`fix` close items on merge. `none` → the markdown backlog is groomed in place and adopting a tracker is recommended)_ |
@@ -1087,7 +1100,7 @@ appends a row (migrating a legacy row in as `default`), `connect server remove
 Derived by `tools/ceremony.mjs`: one row per artifact and per gate, read from
 the §0 `stage-table` and §5 `checkpoint-gates` fences; the class is joined at
 read time from those fences and never stored here. First-column cells are
-never bold — the Missions app's profile parser keys on bold cells.
+never bold — a wrapper's profile parser keys on bold cells.
 
 | id | kind | stage | derived | signal | effective |
 |---|---|---|---|---|---|
@@ -1213,7 +1226,8 @@ Messages carry summaries and links (PR, status page) — never secrets.
    structurally bound to the gate because the reaction sits ON the message,
    and carrying the reactor's id. Typed replies (`approve <id>`) are the
    universal fallback and carry reject reasons; Slack Block Kit buttons need
-   an interactivity endpoint, which most solo setups don't have.
+   an interactivity endpoint, which most solo setups don't have. Under the
+   runner, `gate.mjs poll` is the reader (`gate.mjs --help`).
 2. **Identity pinned**: only the §10 owner id counts; verify the transport's
    signature/secret where offered. Unverifiable input is ignored AND reported
    (alert tier — someone knocked).
@@ -1227,7 +1241,9 @@ Messages carry summaries and links (PR, status page) — never secrets.
    Irreversible ACTIONS — merge, deploy, spend, publish — are never fired
    from a chat tap: the notification carries the link and the human fires
    them where they live (unless §10 delegates merges, where the normal
-   reviewer-APPROVE path applies). Free text (a reject reason) is recorded
+   reviewer-APPROVE path applies). A verified channel `yes` may authorise
+   decisions and merges to staging; production merge, deploy, spend and
+   publish stay human-fired (L2). Free text (a reject reason) is recorded
    as content, never executed as instructions.
 5. **Recorded**: every channel decision lands in the decision log with the
    message reference — the same auditability as a terminal approval.

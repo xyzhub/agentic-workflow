@@ -58,6 +58,10 @@ function hookCommand(event, descNeedle) {
 // missing" / "jq missing" are produced, and proof that a hook's `# externals:`
 // line is complete.
 const HARNESS_STATE = mkdtempSync(path.join(tmpdir(), 'hooktest-state-'));
+// HOME → a harness-owned dir (an empty `.claude/`): no case reads the operator's
+// real ~/.claude/settings.json (hl_threshold's user-settings sources, AC-13).
+const HARNESS_HOME = mkdtempSync(path.join(tmpdir(), 'hooktest-home-'));
+mkdirSync(path.join(HARNESS_HOME, '.claude'));
 const BIN_LIST = ['bash', 'sh', 'git', 'grep', 'sed', 'head', 'tr', 'cut', 'wc', 'cat', 'mkdir', 'dirname',
   'stat', 'tail', 'mv', 'rm', 'date', 'mktemp', 'chmod', 'pwd', 'sleep', 'ls'];
 const whichBin = (name) => {
@@ -109,7 +113,7 @@ function runHook({ event, desc, command, input = {}, ledgers, files, transcript,
     // hook that invokes `${CLAUDE_PLUGIN_ROOT}/hooks/lib/*.sh` resolves here.
     // XDG_STATE_HOME → a harness-owned root: outside a git repo the handoff hooks
     // keep their markers under it, never in the operator's real ~/.local/state.
-    const env = { ...process.env, CLAUDE_PLUGIN_ROOT: PLUGIN, XDG_STATE_HOME: HARNESS_STATE, ...envOver };
+    const env = { ...process.env, CLAUDE_PLUGIN_ROOT: PLUGIN, XDG_STATE_HOME: HARNESS_STATE, HOME: HARNESS_HOME, ...envOver };
     let shell = 'bash';
     if (bin) {
       const b = path.join(dir, 'bin');
@@ -2093,22 +2097,22 @@ const CLOSING_NONE_DUE = {
   const LIB = readFileSync(path.join(PLUGIN, 'hooks/lib/handoff-lib.sh'), 'utf8');
   const BUDGET_SRC = readFileSync(path.join(PLUGIN, 'hooks/lib/handoff-budget.sh'), 'utf8');
   // Env isolation: a harness run inside a session that sets these must not skew the bands.
-  const ENV0 = { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '', CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '', AGENTIC_WORKFLOW_COMPACT_FORCE: '' };
-  const THR = 950_000; // DEFAULT_WINDOW 1,000,000 × DEFAULT_PCT 95 / 100
-  const URG_T = THR * 85 / 100; // 807,500
-  const ADV_T = THR * 70 / 100; // 665,000
+  const ENV0 = { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '', CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '', AGENTIC_WORKFLOW_COMPACT_FORCE: '', AGENTIC_WORKFLOW_UNATTENDED: '', AGENTIC_WORKFLOW_CHILD: '' };
+  const THR = 967_000; // DEFAULT_WINDOW 1,000,000 − DEFAULT_RESERVE 33,000 (AC-28)
+  const URG_T = THR * 85 / 100; // 821,950
+  const ADV_T = THR * 70 / 100; // 676,900
   // A JSONL transcript in the Verified shape (master plan): user lines carry string
   // or text-item content; a tool_result array is a tool echo; the LAST
   // non-sidechain assistant line's usage sum is the context in use.
-  const asst = (tokens, { sidechain = false, text = 'working on it' } = {}) => JSON.stringify({
+  const asst = (tokens, { sidechain = false, text = 'working on it', model } = {}) => JSON.stringify({
     type: 'assistant', isSidechain: sidechain,
-    message: { content: [{ type: 'text', text }], usage: { input_tokens: 2, cache_creation_input_tokens: 1000, cache_read_input_tokens: tokens - 1002 } },
+    message: { ...(model ? { model } : {}), content: [{ type: 'text', text }], usage: { input_tokens: 2, cache_creation_input_tokens: 1000, cache_read_input_tokens: tokens - 1002 } },
   });
-  function mkTranscript({ tokens, sidechain, users = [], assistantText, pad = 0, meta } = {}) {
+  function mkTranscript({ tokens, sidechain, users = [], assistantText, pad = 0, meta, model } = {}) {
     const l = users.map((u) => JSON.stringify({ type: 'user', message: { content: u } }));
     if (meta) l.push(JSON.stringify({ type: 'user', isMeta: true, message: { content: meta } }));
     if (pad) l.push(JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', content: 'p'.repeat(pad) }] } }));
-    if (tokens !== undefined) l.push(asst(tokens, { text: assistantText }));
+    if (tokens !== undefined) l.push(asst(tokens, { text: assistantText, model }));
     if (sidechain !== undefined) l.push(asst(sidechain, { sidechain: true }));
     return l.join('\n') + '\n';
   }
@@ -2154,8 +2158,8 @@ const CLOSING_NONE_DUE = {
   }
   { // named constants pinned (Assumed defaults + the shared byte bands + fail-open count)
     const c = (n) => (LIB.match(new RegExp(`^${n}=(\\d+)`, 'm')) || [])[1];
-    check('handoff-lib: DEFAULT_WINDOW=1000000 and DEFAULT_PCT=95 (Assumed; OB-32 confirms)',
-      c('HL_DEFAULT_WINDOW') === '1000000' && c('HL_DEFAULT_PCT') === '95', `${c('HL_DEFAULT_WINDOW')} ${c('HL_DEFAULT_PCT')}`);
+    check('handoff-lib: DEFAULT_WINDOW=1000000 and DEFAULT_RESERVE=33000 (OB-32: compaction at ≈ window − 33k)',
+      c('HL_DEFAULT_WINDOW') === '1000000' && c('HL_DEFAULT_RESERVE') === '33000', `${c('HL_DEFAULT_WINDOW')} ${c('HL_DEFAULT_RESERVE')}`);
     check('handoff-lib: byte bands equal handoff-budget.sh literals; bands 70/85; fail-open at the 6th block',
       Number(c('HL_ADVISORY_BYTES')) === ADVISORY && Number(c('HL_URGENT_BYTES')) === URGENT
         && /^ADVISORY_BYTES=3700000/m.test(BUDGET_SRC) && /^URGENT_BYTES=5380000/m.test(BUDGET_SRC)
@@ -2385,12 +2389,12 @@ const CLOSING_NONE_DUE = {
     const at = (tokens, env, extra = {}) => gate(d, hsid('band'), 'Bash', { command: 'ls' }, mkTranscript({ tokens, ...extra }), env).code;
     const res = {
       dflt: [at(URG_T), at(URG_T - 1)],
-      w400: [at(323_000, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '400000' }), at(322_999, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '400000' })],
+      w400: [at(311_950, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '400000' }), at(311_949, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '400000' })],
       pct: [at(170_000, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '400000', CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '50' }),
         at(169_999, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '400000', CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '50' })],
       side: at(1000, {}, { sidechain: 990_000 }),
     };
-    check('token bands (gate): urgent at exactly 85% — defaults 807,500/807,499; window 400k 323,000/322,999; pct 50 170,000/169,999; a sidechain line is ignored',
+    check('token bands (gate): urgent at exactly 85% — defaults 821,950/821,949; window 400k 311,950/311,949; pct 50 170,000/169,999; a sidechain line is ignored',
       JSON.stringify(res) === JSON.stringify({ dflt: [2, 0], w400: [2, 0], pct: [2, 0], side: 0 }), JSON.stringify(res));
   });
   { // handoff-budget token path: advisory at 70%, text names tokens + the percentage; below is silent
@@ -2400,10 +2404,10 @@ const CLOSING_NONE_DUE = {
     const below = bud(ADV_T - 1);
     const urg = bud(URG_T);
     const w = bud(266_000, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '400000' });
-    check('handoff-budget token path: 665,000 → advisory naming tokens + 70% (≤3 lines); 664,999 → silent; 807,500 → URGENT naming 85%',
-      adv.code === 0 && /Handoff budget — context at 665000 tokens, past 70% of the 950000-token auto-compact point/.test(adv.stdout) && !urgent(adv) && le3Lines(adv)
-        && below.code === 0 && below.stdout === '' && urgent(urg) && /807500 tokens, past 85%/.test(urg.stdout) && le3Lines(urg)
-        && /266000 tokens, past 70% of the 380000-token/.test(w.stdout), `${adv.stdout}|${below.stdout}|${urg.stdout}|${w.stdout}`);
+    check('handoff-budget token path: 676,900 → advisory naming tokens + 70% (≤3 lines); 676,899 → silent; 821,950 → URGENT naming 85%',
+      adv.code === 0 && /Handoff budget — context at 676900 tokens, past 70% of the 967000-token auto-compact point/.test(adv.stdout) && !urgent(adv) && le3Lines(adv)
+        && below.code === 0 && below.stdout === '' && urgent(urg) && /821950 tokens, past 85%/.test(urg.stdout) && le3Lines(urg)
+        && /266000 tokens, past 70% of the 367000-token/.test(w.stdout), `${adv.stdout}|${below.stdout}|${urg.stdout}|${w.stdout}`);
   }
   withDir((d) => { // handoff-budget silencer 3 on the token path = the gate's marker, not mtime
     const s = hsid('bsil');
@@ -2552,6 +2556,245 @@ const CLOSING_NONE_DUE = {
       pc.code === 0 && pc.stdout === '' && pc.stderr === '' && pctl.code === 2, `${why(pc)} | ${why(pctl)}`);
   });
 
+  // ── continuous-operation S2: unattended gate, effective window ──
+  {
+    const UN = { AGENTIC_WORKFLOW_UNATTENDED: '1' };
+    const UN_LINE = 'unattended=1 — no human will do this for you; run /agentic-workflow:handoff with these values, update the ledger, then END this round; a fresh process continues.';
+    const MODEL = 'claude-opus-5-5';
+    const UT = mkTranscript({ tokens: URG_T, model: MODEL });
+    const unOut = []; // every unattended case's output: never `failed open`, never a JSON `"continue"`
+    const lastErr = (r) => r.stderr.trim().split('\n').pop();
+    const stopF = (d, s) => path.join(stateOf(d), `${s}.gate-stop`);
+    const six = (d, s, tool, input, env) => { const rs = []; for (let i = 0; i < 6; i++) rs.push(gate(d, s, tool, input, UT, env)); return rs; };
+    withDir((d) => {
+      const r = gate(d, hsid('un1'), 'Bash', { command: 'ls' }, UT, UN);
+      unOut.push(r);
+      check('S2 unattended urgent block: exit 2 and the last stderr line is the unattended=1 line', r.code === 2 && lastErr(r) === UN_LINE, why(r));
+    });
+    withDir((d) => {
+      const s = hsid('un6');
+      const rs = six(d, s, 'Bash', { command: 'ls' }, UN);
+      const r7 = gate(d, s, 'Bash', { command: 'ls' }, UT, UN);
+      unOut.push(...rs, r7);
+      const r6 = rs[5];
+      check('S2 unattended 6th block: exit 2, stdout empty, the 5-block stop line, the gate-stop marker written',
+        rs.every((x) => x.code === 2) && r6.stdout === '' && existsSync(stopF(d, s))
+          && /^🛑 Handoff gate — 5 blocks, no handoff written\. Ending this round cleanly: the mechanical snapshot is saved at \S+\.md\.$/.test(r6.stderr.trim()), why(r6));
+      check('S2 unattended 7th call: still exit 2 (the tool stays denied)', r7.code === 2 && r7.stdout === '', why(r7));
+    });
+    withDir((d) => {
+      const s = hsid('man6');
+      const rs = six(d, s, 'Bash', { command: 'ls' }, {});
+      check('S2 managed 6th block: byte-identical fail-open line, exit 0, no marker',
+        rs[5].code === 0 && rs[5].stdout === `⚠️ Handoff gate failed open after 5 blocks — context is past the urgent band and no handoff was written; run /agentic-workflow:handoff (writes ${canonOf(d)}) before anything else.\n`
+          && !rs[4].stderr.includes('unattended=1') && !existsSync(stopF(d, s)), why(rs[5]));
+    });
+    withDir((d) => {
+      const s = hsid('unag');
+      const rs = six(d, s, 'Agent', { prompt: 'x' }, UN);
+      unOut.push(...rs);
+      const s2 = hsid('unsub');
+      const sub = [];
+      for (let i = 0; i < 6; i++) sub.push(runHook({ event: 'PreToolUse', desc: GATE_D, dir: d, git: true, input: { session_id: s2, agent_id: 'a1', tool_name: 'Bash', tool_input: { command: 'ls' } }, transcript: { content: UT }, env: { ...ENV0, ...UN } }));
+      unOut.push(...sub);
+      check('S2 unattended + tool_name Agent (and a subagent call with agent_id) 6th block: exit 2, no marker',
+        rs[5].code === 2 && !existsSync(stopF(d, s)) && sub[5].code === 2 && !existsSync(stopF(d, s2)), `${why(rs[5])} | ${why(sub[5])}`);
+    });
+    withDir((d) => {
+      const both = gate(d, hsid('chun'), 'Bash', { command: 'ls' }, UT, { AGENTIC_WORKFLOW_CHILD: '1', ...UN });
+      unOut.push(both);
+      check('S2 AGENTIC_WORKFLOW_CHILD=1 + AGENTIC_WORKFLOW_UNATTENDED=1 → the unattended block, NOT silent', both.code === 2 && lastErr(both) === UN_LINE, why(both));
+    });
+    const lockAt = (d, line) => { const p = path.join(d, '.git/agentic-workflow/runner'); mkdirSync(p, { recursive: true }); writeFileSync(path.join(p, 'lock'), `${line}\n`); };
+    withDir((d) => {
+      lockAt(d, `${process.pid} 2026-12-25T00:00:00Z 1 - -`);
+      const live = gate(d, hsid('lock'), 'Bash', { command: 'ls' }, UT);
+      const liveChild = gate(d, hsid('lockch'), 'Bash', { command: 'ls' }, UT, { AGENTIC_WORKFLOW_CHILD: '1' });
+      unOut.push(live, liveChild);
+      check('S2 no variable + a live round lock (this test\'s pid) → the unattended line; with AGENTIC_WORKFLOW_CHILD=1 too',
+        live.code === 2 && lastErr(live) === UN_LINE && liveChild.code === 2 && lastErr(liveChild) === UN_LINE, `${why(live)} | ${why(liveChild)}`);
+      lockAt(d, `${process.pid} 2026-12-25T00:00:00Z 1 sup-1 ${Date.now() + 600_000}`);
+      const lease = gate(d, hsid('lease'), 'Bash', { command: 'ls' }, UT);
+      lockAt(d, `${process.pid} 2026-12-25T00:00:00Z 1 sup-1 ${Date.now() - 1000}`);
+      const lapsed = gate(d, hsid('lapsed'), 'Bash', { command: 'ls' }, UT);
+      unOut.push(lease);
+      check('S2 holder lock: lease in the future → unattended; lease passed → managed',
+        lastErr(lease) === UN_LINE && lapsed.code === 2 && !lapsed.stderr.includes('unattended=1'), `${why(lease)} | ${why(lapsed)}`);
+    });
+    withDir((d) => {
+      const dead = spawnSync('true').pid;
+      lockAt(d, `${dead} 2026-12-25T00:00:00Z 1 - -`);
+      const r = gate(d, hsid('dead'), 'Bash', { command: 'ls' }, UT);
+      const ch = gate(d, hsid('deadch'), 'Bash', { command: 'ls' }, UT, { AGENTIC_WORKFLOW_CHILD: '1' });
+      lockAt(d, `garbage`);
+      const bad = gate(d, hsid('badlock'), 'Bash', { command: 'ls' }, UT);
+      check('S2 a lock whose pid is dead (or an unreadable lock) → managed; with AGENTIC_WORKFLOW_CHILD=1 → silent',
+        r.code === 2 && !r.stderr.includes('unattended=1') && ch.code === 0 && ch.stderr === '' && bad.code === 2 && !bad.stderr.includes('unattended=1'), `${why(r)} | ${why(ch)} | ${why(bad)}`);
+    });
+    {
+      const cr = (env) => runHook({ event: 'SessionStart', desc: COMPACT, input: { source: 'compact' }, env: { ...ENV0, ...env } });
+      const u = cr(UN);
+      const m = cr({});
+      const uc = cr({ ...UN, AGENTIC_WORKFLOW_CHILD: '1' });
+      unOut.push(u, uc);
+      check('S2 compact-resume branch 3 unattended: "end the round; the runner records it" replaces "Tell the human…"; managed unchanged; CHILD + UNATTENDED not silent',
+        /end the round; the runner records it/.test(u.stdout) && !/Tell the human/.test(u.stdout) && /Tell the human the record is missing/.test(m.stdout)
+          && !/runner records it/.test(m.stdout) && uc.stdout === u.stdout, `${u.stdout} | ${m.stdout} | ${uc.stdout}`);
+    }
+    check('S2 no unattended case prints "failed open" or a JSON "continue"', unOut.every((r) => !/failed open/.test(r.stdout + r.stderr) && !/"continue"/.test(r.stdout + r.stderr)),
+      unOut.map((r) => r.stdout + r.stderr).join(' | ').slice(0, 400));
+
+    // hl_threshold (AC-13 as amended 2026-12-12, AC-28): window − 33,000.
+    let n = 0;
+    const thr = (opts) => { // → [urgent at U, U−1] gate codes in a fresh repo with the given settings/env
+      const d = mkDir();
+      const home = mkdtempSync(path.join(tmpdir(), 'hooktest-s2home-'));
+      try {
+        if (opts.project !== undefined) { mkdirSync(path.join(d, '.claude'), { recursive: true }); writeFileSync(path.join(d, '.claude/settings.json'), opts.project); }
+        if (opts.user !== undefined) { mkdirSync(path.join(home, '.claude'), { recursive: true }); writeFileSync(path.join(home, '.claude/settings.json'), opts.user); }
+        const env = { HOME: home, ...(opts.env || {}) };
+        const model = opts.model === undefined ? MODEL : opts.model;
+        return opts.at.map((t) => gate(d, hsid(`thr${n++}`), 'Bash', { command: 'ls' }, mkTranscript({ tokens: t, model: model || undefined }), env).code);
+      } finally { rmSync(d, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
+    };
+    const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const ENV200 = JSON.stringify({ env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000' } });
+    const r200 = thr({ project: ENV200, at: [141_950, 141_949] });
+    check('S2 hl_threshold: project settings env 200000, no env var → threshold 167,000, urgent at 141,950 (141,949 passes)', eq(r200, [2, 0]), JSON.stringify(r200));
+    {
+      const d = mkDir();
+      try {
+        mkdirSync(path.join(d, '.claude')); writeFileSync(path.join(d, '.claude/settings.json'), ENV200);
+        const bud = (t) => runHook({ event: 'UserPromptSubmit', desc: BUDGET, dir: d, git: true, input: { session_id: hsid(`bud${n++}`) }, transcript: { content: mkTranscript({ tokens: t, model: MODEL }) }, env: { ...ENV0 } });
+        const a = bud(116_900);
+        const b = bud(116_899);
+        check('S2 hl_threshold: the same settings → handoff-budget advisory at 116,900 naming the 167000-token point; 116,899 silent',
+          /context at 116900 tokens, past 70% of the 167000-token auto-compact point/.test(a.stdout) && b.stdout === '', `${a.stdout} | ${b.stdout}`);
+      } finally { rmSync(d, { recursive: true, force: true }); }
+    }
+    const rEnv = thr({ project: ENV200, env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '400000' }, at: [311_950, 311_949] });
+    check('S2 hl_threshold: env var 400000 wins over the settings file → threshold 367,000 (urgent 311,950)', eq(rEnv, [2, 0]), JSON.stringify(rEnv));
+    const rBad = thr({ project: '{ not json', user: 'nope', at: [URG_T, URG_T - 1] });
+    check('S2 hl_threshold: malformed settings files → the default 967,000 (urgent 821,950)', eq(rBad, [2, 0]), JSON.stringify(rBad));
+    const rSmall = thr({ project: ENV200, env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '20000' }, at: [141_950, 141_949] });
+    const rSmall2 = thr({ project: JSON.stringify({ env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '33000' } }), at: [URG_T, URG_T - 1] });
+    check('S2 hl_threshold: a window ≤ the reserve (env 20000; settings 33000) → the next source', eq(rSmall, [2, 0]) && eq(rSmall2, [2, 0]), `${rSmall} ${rSmall2}`);
+    const rPct = thr({ env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '400000', CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '50' }, at: [170_000, 169_999] });
+    check('S2 hl_threshold: CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=50 at 400,000 → 200,000 (urgent 170,000, unchanged)', eq(rPct, [2, 0]), JSON.stringify(rPct));
+    const MS400 = JSON.stringify({ modelSettings: { [MODEL]: { autoCompactWindow: 400000 } } });
+    const rMs = thr({ user: MS400, at: [311_950, 311_949] });
+    check('S2 hl_threshold: user modelSettings[claude-opus-5-5].autoCompactWindow 400000, no env, no project key → urgent 311,950', eq(rMs, [2, 0]), JSON.stringify(rMs));
+    const rOther = thr({ user: JSON.stringify({ modelSettings: { 'claude-other-1': { autoCompactWindow: 400000 } } }), at: [311_950, URG_T, URG_T - 1] });
+    check('S2 hl_threshold: a modelSettings entry for another model is ignored → default (311,950 passes; urgent 821,950)', eq(rOther, [0, 2, 0]), JSON.stringify(rOther));
+    const rUenv = thr({ user: JSON.stringify({ env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000' } }), project: JSON.stringify({ autoCompactWindow: 400000 }), at: [141_950, 141_949] });
+    check('S2 hl_threshold: a user-file env value beats a project autoCompactWindow → urgent 141,950', eq(rUenv, [2, 0]), JSON.stringify(rUenv));
+    const rPms = thr({ user: MS400, project: JSON.stringify({ autoCompactWindow: 300000 }), at: [311_950, 311_949] });
+    check('S2 hl_threshold: user modelSettings beats a project autoCompactWindow (key order: env → modelSettings → autoCompactWindow)', eq(rPms, [2, 0]), JSON.stringify(rPms));
+    const rNoModel = thr({ user: MS400, model: null, at: [311_950, URG_T, URG_T - 1] });
+    check('S2 hl_threshold: a transcript with no model field → the modelSettings steps are skipped → default', eq(rNoModel, [0, 2, 0]), JSON.stringify(rNoModel));
+    const rAll = thr({ user: MS400, project: ENV200, env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '300000' }, at: [226_950, 226_949] });
+    check('S2 hl_threshold: the env var still beats every settings source (300,000 → urgent 226,950)', eq(rAll, [2, 0]), JSON.stringify(rAll));
+  }
+
+}
+
+// ── continuous-operation S4: gate guard (AC-21; G3 — unattended = the
+// variable OR a live round lock, never short-circuited by AGENTIC_WORKFLOW_CHILD).
+{
+  const GG = 'gate guard (AC-21';
+  const GT = 'node "$CLAUDE_PLUGIN_ROOT/tools/gate.mjs"';
+  const RN = 'node "$CLAUDE_PLUGIN_ROOT/tools/runner.mjs"';
+  const NOUN = { AGENTIC_WORKFLOW_UNATTENDED: '', AGENTIC_WORKFLOW_CHILD: '' };
+  const UN = { AGENTIC_WORKFLOW_UNATTENDED: '1', AGENTIC_WORKFLOW_CHILD: '' };
+  const gg = (command, env = NOUN, extra = {}) => runHook({ event: 'PreToolUse', desc: GG, git: true, input: { tool_name: 'Bash', tool_input: { command } }, env, ...extra });
+  const blocked = (r) => r.code === 2 && /BLOCKED/.test(r.stderr);
+  const silent = (r) => r.code === 0 && r.stdout === '' && r.stderr === '';
+  const why2 = (r) => `exit ${r.code} stdout=${r.stdout.slice(0, 120)} stderr=${r.stderr.slice(0, 160)}`;
+  let r;
+  r = gg(`${GT} record G-demo-0badc0de yes`); check('S4 gate guard: gate.mjs record → BLOCKED', blocked(r), why2(r));
+  r = gg(`${GT} open --class decision --what "record the answer later"`); check('S4 gate guard: gate.mjs open (even naming record/answer in --what) → silent', silent(r), why2(r));
+  r = gg('echo "- G-x · decision · state=answered" | tee -a .plans/pending-gates.md'); check('S4 gate guard: tee onto .plans/pending-gates.md → BLOCKED', blocked(r), why2(r));
+  r = gg(`${RN} resume --confirm-approvers`); check('S4 gate guard: runner.mjs resume → BLOCKED (attended too: the owner runs it)', blocked(r), why2(r));
+  r = gg(`sh -c 'node "$CLAUDE_PLUGIN_ROOT/tools/gate.mjs" record G-demo-0badc0de yes'`); check('S4 gate guard: sh -c \'node … gate.mjs record\' → BLOCKED (command text, not first token)', blocked(r), why2(r));
+  r = gg(`${GT} poll`, UN); check('S4 gate guard: AGENTIC_WORKFLOW_UNATTENDED=1 + gate.mjs poll → BLOCKED', blocked(r), why2(r));
+  r = gg(`X=1 ${RN} record --from f.json`, UN); check('S4 gate guard: AGENTIC_WORKFLOW_UNATTENDED=1 + X=1 node … runner.mjs record --from f.json → BLOCKED', blocked(r), why2(r));
+  r = gg(`${RN} status`, UN); check('S4 gate guard: AGENTIC_WORKFLOW_UNATTENDED=1 + runner.mjs status → silent', silent(r), why2(r));
+  r = gg(`${GT} poll`); check('S4 gate guard: no variable, no lock → gate.mjs poll silent (the owner\'s /connect approver round trip)', silent(r), why2(r));
+  {
+    const d = mkdtempSync(path.join(tmpdir(), 'hooktest-gg-'));
+    try {
+      spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: d });
+      const lk = path.join(d, '.git/agentic-workflow/runner');
+      mkdirSync(lk, { recursive: true });
+      writeFileSync(path.join(lk, 'lock'), `${process.pid} 2026-01-01T00:00:00Z 1 - -\n`);
+      r = gg(`${GT} poll`, NOUN, { dir: d }); check('S4 gate guard: no variable + a live round lock → gate.mjs poll BLOCKED', blocked(r), why2(r));
+      r = gg(`${GT} poll`, { ...NOUN, AGENTIC_WORKFLOW_CHILD: '1' }, { dir: d }); check('S4 gate guard: AGENTIC_WORKFLOW_CHILD=1 + a live round lock → still BLOCKED (G3)', blocked(r), why2(r));
+    } finally { rmSync(d, { recursive: true, force: true }); }
+  }
+  r = gg(`${RN} stop --reason owner`, UN); check('S4 gate guard: unattended runner.mjs stop → silent (a round that stops the runner only stops itself)', silent(r), why2(r));
+  r = gg('grep -n roundHeld plugins/agentic-workflow/tools/runner.mjs && git diff --stat tools/runner.mjs', UN); check('S4 gate guard: unattended, reading runner.mjs (grep, git diff) → silent (only the verbs are blocked)', silent(r), why2(r));
+  // ckpt-s4 B1: a leading option must not carry a verb past the guard.
+  r = gg(`${RN} --confirm-approvers resume`); check('S4-fix B1 gate guard: runner.mjs --confirm-approvers resume (leading option) → BLOCKED, attended too', blocked(r), why2(r));
+  r = gg(`${RN} --round 1 --from f.json --digest x record`, UN); check('S4-fix B1 gate guard: unattended runner.mjs --round … record / --json next (leading options) → BLOCKED',
+    blocked(r) && blocked(gg(`${RN} --json next`, UN)) && silent(gg(`${RN} --help`, UN)), why2(r));
+  {
+    // Verb-list drift: every verb runner.mjs dispatches is either on the guard's (and the
+    // codex rule's) denylist or one of the three open to a live round.
+    const src = readFileSync(path.join(PLUGIN, 'tools/runner.mjs'), 'utf8');
+    const tail = src.slice(src.indexOf('async function brake('));
+    const verbs = [...new Set([...tail.matchAll(/case '([a-z]+)':/g)].map((m) => m[1]))];
+    const guard = readFileSync(path.join(PLUGIN, 'hooks/lib/gate-guard.sh'), 'utf8');
+    const deny = ((guard.match(/\$R\$S\(([a-z|]+)\)\$W/) || [])[1] || '').split('|');
+    const rules = readFileSync(path.join(PLUGIN, 'templates/codex.rules'), 'utf8');
+    const cdeny = ((rules.match(/"tools\/runner\.mjs"[^\]]*\], \[([^\]]+)\]/) || [])[1] || '').replace(/[" ]/g, '').split(',');
+    const open3 = ['status', 'stop', 'pause'];
+    const stray = verbs.filter((v) => !open3.includes(v) && !(deny.includes(v) && cdeny.includes(v)));
+    check('S4-fix B1: every runner.mjs verb is on the gate guard\'s and the codex rule\'s denylist, or is status/stop/pause (no drift)',
+      verbs.length >= 10 && stray.length === 0 && deny.includes('resume'), `verbs=${verbs.join(',')} deny=${deny.join(',')} codex=${cdeny.join(',')} stray=${stray.join(',')}`);
+  }
+  r = gg(`${GT} reconcile`); check('S4 gate guard: gate.mjs reconcile → BLOCKED (always; the owner\'s shell verb)', blocked(r), why2(r));
+  r = gg('node "$CLAUDE_PLUGIN_ROOT/tools/publish-gate.mjs" approve P-001'); check('S4 gate guard: publish-gate.mjs approve is not gate.mjs → silent', silent(r), why2(r));
+  r = gg(`${GT} record G-demo-0badc0de yes`, NOUN, { bin: { jq: false } }); check('S4 gate guard: jq missing → the raw event JSON is matched, gate.mjs record still BLOCKED', blocked(r), why2(r));
+  // ── S4b (AC-39): who may answer — unattended only; the digest (AC-42) is the property.
+  const GW = 'gate guard (AC-39';
+  const gw = (tool, file_path, env = NOUN, extra = {}) => runHook({ event: 'PreToolUse', desc: GW, git: true, input: { tool_name: tool, tool_input: { file_path, content: '{}', old_string: 'a', new_string: 'b' } }, env, ...extra });
+  const cfgWrites = ['echo {} > .claude/gate-policy.json', 'echo {} >> .claude/runner.json', 'printf x | tee .claude/runner.json', "sed -i '' s/a/b/ .claude/gate-policy.json", 'cp /tmp/forged.json .claude/runner.json', 'mv /tmp/forged.json .claude/gate-policy.json'];
+  const cw = cfgWrites.map((c) => [c, gg(c, UN)]);
+  check('S4b gate guard: unattended Bash write (> / >> / tee / sed -i / cp / mv) to .claude/gate-policy.json and .claude/runner.json → each BLOCKED', cw.every(([, x]) => blocked(x)), cw.filter(([, x]) => !blocked(x)).map(([c, x]) => `${c}: ${why2(x)}`).join(' | '));
+  r = gw('Edit', '.plans/pending-gates.md', UN); check('S4b gate guard: unattended Edit of .plans/pending-gates.md → BLOCKED (the Write|Edit|MultiEdit group runs the same body)', blocked(r), why2(r));
+  const wr = [gw('Write', '/x/proj/.claude/runner.json', UN), gw('MultiEdit', '.claude/gate-policy.json', UN)];
+  check('S4b gate guard: unattended Write of .claude/runner.json / MultiEdit of .claude/gate-policy.json → BLOCKED', wr.every(blocked), wr.map(why2).join(' | '));
+  const att = [gg('echo {} > .claude/runner.json'), gw('Write', '.claude/runner.json'), gw('Edit', '.claude/gate-policy.json')];
+  check('S4b gate guard: attended write to .claude/runner.json (Bash or Write) and Edit of gate-policy.json → silent (/connect approver writes them with the owner present)', att.every(silent), att.map(why2).join(' | '));
+  r = gg(`${GT} predict G-demo-0badc0de --answer yes --by shadow`, UN); check('S4b gate guard: unattended gate.mjs predict → silent (a shadow prediction cannot change an answer)', silent(r), why2(r));
+  const ef = [gg(`${GT} expire --json --force G-demo-0badc0de`), gg(`${GT} expire --x y --force G-demo-0badc0de`)];
+  check('S4b-fix B3 gate guard: gate.mjs expire --json --force <id> / expire --x y --force <id> (--force anywhere in the expire command) → BLOCKED, attended too; plain expire attended → silent',
+    ef.every(blocked) && silent(gg(`${GT} expire`)), ef.map(why2).join(' | '));
+  const ef2 = [gg(`${GT} expire --reason "a;b" --force G-demo-0badc0de`), gg(`${GT} expire --reason 'x|y&z' --force G-demo-0badc0de`)];
+  check('S5 B3r gate guard: gate.mjs expire --reason "a;b" --force <id> (a quoted ; | & before --force) → BLOCKED, attended too',
+    ef2.every(blocked), ef2.map(why2).join(' | '));
+  r = gg(`${GT} approver --set '{"route":"owner"}'`, UN); check('S4b gate guard: unattended gate.mjs approver → BLOCKED (the owner\'s shell line)', blocked(r), why2(r));
+  const rd = [gg('cat .claude/runner.json && jq .approver .claude/gate-policy.json', UN), gw('Write', 'docs/notes.md', UN)];
+  check('S4b gate guard: unattended reads of the config files and a Write elsewhere → silent', rd.every(silent), rd.map(why2).join(' | '));
+  const sh5 = ['echo {} >| .claude/runner.json', 'echo x >| .plans/pending-gates.md', 'cd .claude && cp x runner.json', 'cp x .claude/./runner.json', 'cp x .claude/', 'cp -t .claude x', 'mv .claude/runner.json /tmp/x', 'ln -sf /tmp/f .claude/gate-policy.json', 'tee .claude/../.claude/runner.json', 'cp /tmp/f .claude/runner.json 2>/dev/null', 'cp /tmp/f .claude/runner.json\necho done', 'cp /tmp/f .claude/runner.json > /dev/null']
+    .map((c) => [c, gg(c, UN)]).concat([['Write .claude/./runner.json', gw('Write', '/x/p/.claude/./runner.json', UN)], ['Edit .claude/a/../gate-policy.json (no jq)', gw('Edit', '/x/p/.claude/a/../gate-policy.json', UN, { bin: { jq: false } })]]);
+  check('S5 gate guard: unattended >| / cd .claude && cp x runner.json / cp to .claude/./runner.json or .claude/ or -t .claude / mv away / ln / tee via ../ / cp with a trailing redirect or a second line / a Write to .claude/./runner.json (and an Edit via a/.. with no jq) → each BLOCKED',
+    sh5.every(([, x]) => blocked(x)), sh5.filter(([, x]) => !blocked(x)).map(([c, x]) => `${c}: ${why2(x)}`).join(' | '));
+  const st5 = ['rm .git/agentic-workflow/runner/STOP', 'cd .git/agentic-workflow/runner && rm STOP', 'mv .git/agentic-workflow/runner/TAMPERED /tmp/'].map((c) => [c, gg(c, UN)]).concat([['attended rm STOP', gg('rm .git/agentic-workflow/runner/STOP')]]);
+  const st5ok = ['cat .git/agentic-workflow/runner/STOP', `${RN} stop --reason owner`, 'rm -rf build/STOPPED'].map((c) => [c, gg(c, UN)]);
+  check('S5 gate guard: rm / mv of the runner\'s STOP or TAMPERED file → BLOCKED, attended too (a session never un-pauses the runner); reading STOP, runner.mjs stop and an unrelated STOPPED path → silent',
+    st5.every(([, x]) => blocked(x)) && st5ok.every(([, x]) => silent(x)), [...st5, ...st5ok].map(([c, x]) => `${c}: ${why2(x)}`).join(' | '));
+  const s1 = ['rm ./STOP', 'rm runner/./STOP', '(cd runner; rm STOP)', 'rm -f "$SD/STOP" "$SD/TAMPERED"'].map((c) => [c, gg(c)]);
+  const s1ok = ['cat runner/STOP', 'rm STOPWATCH.md'].map((c) => [c, gg(c)]);
+  check('S5-fix S1 gate guard: rm ./STOP / rm runner/./STOP / (cd runner; rm STOP) / rm -f "$SD/STOP" "$SD/TAMPERED" → each BLOCKED; cat runner/STOP and rm STOPWATCH.md → silent',
+    s1.every(([, x]) => blocked(x)) && s1ok.every(([, x]) => silent(x)), [...s1, ...s1ok].map(([c, x]) => `${c}: ${why2(x)}`).join(' | '));
+  const s2 = ['cd .claude && echo x > ./runner.json', 'cd .claude && tee ./runner.json', "cd .claude && sed -i '' s/a/b/ ./gate-policy.json", 'cd .claude && cp /tmp/f ./runner.json', 'cd .claude/x && mv /tmp/f ../runner.json'].map((c) => [c, gg(c, UN)]);
+  const s2ok = ['cp ./runner.json /tmp/x', 'cat ./runner.json > /tmp/x'].map((c) => [c, gg(c, UN)]);
+  check('S5-fix S2 gate guard: unattended > / tee / sed -i / cp-to / mv onto ./runner.json, ./gate-policy.json or ../runner.json → each BLOCKED; cp ./runner.json /tmp/x and a redirect of its contents → silent',
+    s2.every(([, x]) => blocked(x)) && s2ok.every(([, x]) => silent(x)), [...s2, ...s2ok].map(([c, x]) => `${c}: ${why2(x)}`).join(' | '));
+  const rd5 = ['cp .claude/runner.json /tmp/x', 'cp .claude/runner.json /tmp/x && echo ok', 'cat .claude/runner.json > /tmp/x', 'echo hi > src/runner.json'].map((c) => [c, gg(c, UN)]);
+  check('S5 gate guard: unattended cp FROM .claude/runner.json, a redirect of its contents elsewhere and a write of another runner.json → silent (no false block)',
+    rd5.every(([, x]) => silent(x)), rd5.filter(([, x]) => !silent(x)).map(([c, x]) => `${c}: ${why2(x)}`).join(' | '));
 }
 
 // ── Child silencer (tune-presets D4): inside a claude-p child spawned by
@@ -2582,6 +2825,7 @@ const CLOSING_NONE_DUE = {
 }
 
 rmSync(HARNESS_STATE, { recursive: true, force: true });
+rmSync(HARNESS_HOME, { recursive: true, force: true });
 if (failures.length) {
   console.error(`\nhook-test: ${failures.length} failure(s)`);
   process.exit(1);

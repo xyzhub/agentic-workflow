@@ -232,6 +232,24 @@ async function registryGroup(schema) {
     reg.agents.filter((a) => a.name === 'backend').length === 1
     && byName.backend.source === 'plugin');
 
+  // AC-34: the advisor tune field.
+  ok('advisor: unset → effective.advisor null for every clean agent', clean.agents.every((a) => a.effective.advisor === null));
+  const advProj = path.join(TMP, 'adv-proj');
+  mkdirSync(path.join(advProj, '.claude/agents'), { recursive: true });
+  writeFileSync(path.join(advProj, '.claude/agents/backend.md'), shadow('backend', {
+    keys: { advisor: 'fable' },
+    banner: `> Tuned from agentic-workflow v${version} (base sha256:${backendSha}) — advisor override. Reset with /tune backend reset.`,
+  }));
+  writeFileSync(path.join(advProj, '.claude/agents/frontend.md'), shadow('frontend', { keys: { advisor: 'off' } }));
+  const advReg = registry(advProj);
+  const advBe = advReg.agents.find((a) => a.name === 'backend');
+  ok('advisor: a shadow `advisor: fable` → effective.advisor fable and override.kind includes advisor',
+    advBe.effective.advisor === 'fable' && advBe.override.kind.includes('advisor'), JSON.stringify(advBe.effective));
+  ok('advisor: a shadow `advisor: off` → effective.advisor null',
+    advReg.agents.find((a) => a.name === 'frontend').effective.advisor === null);
+  const advErrs = validate(advReg, schema);
+  ok('advisor: the registry output with an advisor tune validates against the schema', advErrs.length === 0, advErrs.slice(0, 3).join(' | '));
+
   // Every emitted agent (clean and tuned) validates against the schema.
   const allErrs = [];
   for (const out of [clean, reg]) allErrs.push(...validate(out, schema));

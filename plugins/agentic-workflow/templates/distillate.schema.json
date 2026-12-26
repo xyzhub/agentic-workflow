@@ -73,7 +73,7 @@
       "description": "Which runtime produced this distillate. The orchestrator prints `runtime · model · tokens` on the handoff line.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["name", "model", "effort", "thread_id"],
+      "required": ["name", "model", "effort", "thread_id", "advisor", "advisor_off"],
       "properties": {
         "name": {
           "description": "`codex` or `claude`.",
@@ -86,6 +86,14 @@
         },
         "thread_id": {
           "description": "Session id a corrective retry resumes from. Null when the runtime did not report one.",
+          "type": ["string", "null"]
+        },
+        "advisor": {
+          "description": "The advisor model the launch passed as `--advisor` (claude-p only), or null when the run had none. A model here means requested, not consulted.",
+          "type": ["string", "null"]
+        },
+        "advisor_off": {
+          "description": "Why a requested advisor was not used: `rejected` (the CLI refused it at launch; relaunched once without it), `below-rank` (the CLI kept it off for this main model), `resume-over-cap` / `resume-input-unknown` (a resumed thread above the per-launch cap, or of unknown size); null otherwise.",
           "type": ["string", "null"]
         }
       }

@@ -66,7 +66,9 @@
 # stdin: the hook event JSON. cwd: the project dir (reads .plans/ and
 # docs/product/session-handoff.md relatively).
 
-[ "${AGENTIC_WORKFLOW_CHILD:-0}" = 1 ] && exit 0 # a claude-p child (run-claude.mjs): silent
+. "$(dirname "${BASH_SOURCE[0]}")/handoff-lib.sh"
+# A claude-p child (run-claude.mjs) is silent — unless unattended: a runner round wins.
+if [ "${AGENTIC_WORKFLOW_CHILD:-0}" = 1 ] && ! hl_unattended; then exit 0; fi
 
 INPUT=$(cat)
 
@@ -248,6 +250,9 @@ else
 No mission ledger and no docs/product/session-handoff.md — there is NO durable record to re-hydrate from.
 Reconstruct from ground truth only: \`git log -5\`, \`git status\`, and \`.remember/now.md\` (if present).
 Tell the human the record is missing before continuing — do NOT proceed on the compaction summary alone, and do NOT author a handoff now (right after losing context is the worst moment to write state)."
+  if hl_unattended; then
+    MSG="${MSG/Tell the human the record is missing before continuing/No human is watching: end the round; the runner records it}"
+  fi
 fi
 
 jq -n --arg m "$MSG" '{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:$m}}' 2>/dev/null

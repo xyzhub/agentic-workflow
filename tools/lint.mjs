@@ -20,7 +20,7 @@ const KNOWN_TOOLS = new Set([
   'Artifact',
 ]);
 // Slash commands that are Claude Code built-ins, not shipped by this plugin.
-const EXTERNAL_COMMANDS = new Set(['plugin', 'loop', 'clear', 'compact']);
+const EXTERNAL_COMMANDS = new Set(['plugin', 'loop', 'clear', 'compact', 'autocompact']);
 
 const findings = [];
 const rel = (p) => path.relative(ROOT, p);
@@ -527,6 +527,61 @@ function checkHeadlessHarness() {
     const detail = `${res.stdout ?? ''}${res.stderr ?? ''}`
       .split('\n').filter((l) => /FAIL|failure|Error/.test(l)).join(' | ');
     fail(runner, null, `ccp harness failed — run \`node tools/headless-test.mjs\`: ${detail || '(no detail)'}`);
+  }
+}
+
+// ── 10.7c2 runner harness (tier-1.5) ─────────────────────────────────────
+// `plugins/agentic-workflow/tools/runner.mjs` runs unattended rounds; the
+// harness proves the exit contract, the counters, the AC-42 digest, the
+// budget parity with mission-budget.sh and that no secret reaches any output.
+function checkRunnerHarness() {
+  const runner = path.join(ROOT, 'tools/runner-test.mjs');
+  if (!existsSync(runner)) {
+    fail(runner, null, 'runner harness missing — tools/runner-test.mjs must exist so the gate proves the round exit contract, the counters and redaction (do not silently drop the check)');
+    return;
+  }
+  const res = spawnSync('node', [runner], { encoding: 'utf8' });
+  if (res.status !== 0) {
+    const detail = `${res.stdout ?? ''}${res.stderr ?? ''}`
+      .split('\n').filter((l) => /FAIL|failure|Error/.test(l)).join(' | ');
+    fail(runner, null, `runner harness failed — run \`node tools/runner-test.mjs\`: ${detail || '(no detail)'}`);
+  }
+}
+
+// ── 10.7c' fidelity harness (tier-1.5, continuous-operation AC-17) ────────
+// `tools/fidelity-test.mjs` proves the records a resumed agent is pointed at
+// (handoff + ledger) carry every seeded fact after a compaction and a restart,
+// and that six broken records each go red in the same run (metrics D4).
+function checkFidelityHarness() {
+  const harness = path.join(ROOT, 'tools/fidelity-test.mjs');
+  if (!existsSync(harness)) {
+    fail(harness, null, 'fidelity harness missing — tools/fidelity-test.mjs must exist so the gate proves handoff fidelity across compaction and restart (do not silently drop the check)');
+    return;
+  }
+  const res = spawnSync('node', [harness], { encoding: 'utf8' });
+  if (res.status !== 0) {
+    const detail = `${res.stdout ?? ''}${res.stderr ?? ''}`
+      .split('\n').filter((l) => /FAIL|failure|Error/.test(l)).join(' | ');
+    fail(harness, null, `fidelity harness failed — run \`node tools/fidelity-test.mjs\`: ${detail || '(no detail)'}`);
+  }
+}
+
+// ── 10.7c4 gate harness (tier-1.5) ───────────────────────────────────────
+// `plugins/agentic-workflow/tools/gate.mjs` decides who may answer an owner
+// gate; the harness proves only a verified channel reply moves one (the
+// fake-transport matrix, the G1 snapshot binding, the G2 reconcile) and that
+// no secret reaches the row, the outbox, the decision log or stdout.
+function checkGateHarness() {
+  const harness = path.join(ROOT, 'tools/gate-test.mjs');
+  if (!existsSync(harness)) {
+    fail(harness, null, 'gate harness missing — tools/gate-test.mjs must exist so the gate proves that only a verified channel reply answers an owner gate (do not silently drop the check)');
+    return;
+  }
+  const res = spawnSync('node', [harness], { encoding: 'utf8' });
+  if (res.status !== 0) {
+    const detail = `${res.stdout ?? ''}${res.stderr ?? ''}`
+      .split('\n').filter((l) => /FAIL|failure|Error/.test(l)).join(' | ');
+    fail(harness, null, `gate harness failed — run \`node tools/gate-test.mjs\`: ${detail || '(no detail)'}`);
   }
 }
 
@@ -1173,6 +1228,11 @@ const RULES = {
     name: /ceremony-skip|effective .*cell/i,
     mechanics: [/exactly one/i, /Deviations line/i, /any other cell runs/i, /no §?10\.2 row runs/i],
   },
+  'unattended-ask': {
+    la: '§6.2 unattended-ask',
+    name: /unattended-ask|AGENTIC_WORKFLOW_UNATTENDED/,
+    mechanics: [/\bwait on a human\s+in-session/i, /\bround\s+ENDS\b/i, /next\s+round\s+reads\s+the\s+answer/i, /interactive\s+setup/i, /never\s+run\s+unattended/i],
+  },
 };
 
 // A ``` fence line is a paragraph break, never an inline span: drop fence
@@ -1399,7 +1459,7 @@ const isEntryPoint = () => {
 };
 
 if (isEntryPoint()) {
-  for (const check of [checkManifests, checkAgents, checkCommands, checkCrossRefs, checkTemplateRefs, checkPluginRootBraced, checkSections, checkFrontmatterYaml, checkTemplateFrontmatter, checkHooks, checkObfuscation, checkHookBehavior, checkClockGuard, checkMarkerMutation, checkContextAttrib, checkCatalogSelftest, checkCiWaitSelftest, checkPublishGateSelftest, checkRunCodexHarness, checkRunClaudeHarness, checkHeadlessHarness, checkBrowseHarness, checkLedgerHarness, checkCeremonyHarness, checkAgentsRegistryHarness, checkOperateTriageSelftest, checkStandingSteers, checkNextUpAgreement, checkClosing, checkObligationsRegister, checkBudgets, checkRuleDedup, checkClassListDedup, checkCeremonyCopies, checkTunePresets]) {
+  for (const check of [checkManifests, checkAgents, checkCommands, checkCrossRefs, checkTemplateRefs, checkPluginRootBraced, checkSections, checkFrontmatterYaml, checkTemplateFrontmatter, checkHooks, checkObfuscation, checkHookBehavior, checkClockGuard, checkMarkerMutation, checkContextAttrib, checkCatalogSelftest, checkCiWaitSelftest, checkPublishGateSelftest, checkRunCodexHarness, checkRunClaudeHarness, checkHeadlessHarness, checkRunnerHarness, checkFidelityHarness, checkGateHarness, checkBrowseHarness, checkLedgerHarness, checkCeremonyHarness, checkAgentsRegistryHarness, checkOperateTriageSelftest, checkStandingSteers, checkNextUpAgreement, checkClosing, checkObligationsRegister, checkBudgets, checkRuleDedup, checkClassListDedup, checkCeremonyCopies, checkTunePresets]) {
     check();
   }
 

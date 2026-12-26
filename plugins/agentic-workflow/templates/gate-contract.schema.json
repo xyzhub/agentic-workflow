@@ -1,0 +1,919 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "agentic-workflow gate contract",
+  "description": "The public shapes of tools/gate.mjs: the --json outputs (open, poll, status, policy show), the generic http channel's wire shapes, the exit codes, and the three grammars S4 defined (the .plans/pending-gates.md row and the decision-log row as patterns; the answers.jsonl and outbox.jsonl events as objects). contract_version 1. Versioning rule: every shape is strict, so any added, removed or retyped field ships as a contract_version bump plus a minor plugin version bump with a CHANGELOG line naming the change. This file documents what gate.mjs writes; where the two disagree, this file is wrong.",
+  "contract_version": 1,
+  "definitions": {
+    "exit_code": {
+      "description": "0 done · 1 usage / validation, nothing written · 2 refused (unknown id, wrong state, nothing to reconcile) · 40 busy (a round holds the lock).",
+      "type": "integer",
+      "enum": [
+        0,
+        1,
+        2,
+        40
+      ]
+    },
+    "open": {
+      "description": "gate.mjs open --json.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version",
+        "code",
+        "id",
+        "sent",
+        "answerer",
+        "line"
+      ],
+      "properties": {
+        "contract_version": {
+          "type": "integer",
+          "enum": [
+            1
+          ]
+        },
+        "code": {
+          "type": "integer",
+          "enum": [
+            0
+          ]
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^G-[a-z0-9-]{1,24}-[0-9a-f]{8}$"
+        },
+        "sent": {
+          "description": "The message refs the gate went out on now (`<kind>:<message id>`); an http channel is posted by the next poll.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "answerer": {
+          "type": "string",
+          "pattern": "^(owner|owner \\(policy (rule|agent:[a-z0-9][a-z0-9-]{0,39}) not enabled in this version\\))$"
+        },
+        "line": {
+          "type": "string"
+        }
+      }
+    },
+    "poll": {
+      "description": "gate.mjs poll --json.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version",
+        "code",
+        "recorded",
+        "errors",
+        "line"
+      ],
+      "properties": {
+        "contract_version": {
+          "type": "integer",
+          "enum": [
+            1
+          ]
+        },
+        "code": {
+          "type": "integer",
+          "enum": [
+            0,
+            2,
+            40
+          ]
+        },
+        "recorded": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/event_answered"
+          }
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "line": {
+          "type": "string"
+        }
+      }
+    },
+    "status": {
+      "description": "gate.mjs status [<id>] --json: the read-only projection a wrapper lists (every gate the store knows, plus rows it has not seen yet as `unseen`).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version",
+        "gates"
+      ],
+      "properties": {
+        "contract_version": {
+          "type": "integer",
+          "enum": [
+            1
+          ]
+        },
+        "gates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/status_gate"
+          }
+        }
+      }
+    },
+    "status_gate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "class",
+        "type",
+        "question",
+        "choices",
+        "state",
+        "answer",
+        "by",
+        "source",
+        "proof",
+        "time",
+        "channel"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^G-[a-z0-9-]{1,24}-[0-9a-f]{8}$"
+        },
+        "class": {
+          "enum": [
+            "decision",
+            "staging-merge",
+            "merge",
+            "deploy",
+            "spend",
+            "publish",
+            "kill",
+            "scope",
+            null
+          ]
+        },
+        "type": {
+          "enum": [
+            "direction",
+            "money",
+            "publish",
+            "release",
+            "fact",
+            "other",
+            null
+          ]
+        },
+        "question": {
+          "description": "The question as sent (its sha256 is the snapshot's q); null before the snapshot.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "choices": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "yes",
+              "no",
+              "hold"
+            ]
+          }
+        },
+        "state": {
+          "enum": [
+            "open",
+            "hold",
+            "answered",
+            "closed-expired",
+            "void",
+            "unseen"
+          ]
+        },
+        "answer": {
+          "enum": [
+            "yes",
+            "no",
+            "acknowledged",
+            null
+          ]
+        },
+        "by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "proof": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "time": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "channel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "policy_show": {
+      "description": "gate.mjs policy show --json: the resolved .claude/gate-policy.json table (templates/gate-policy.schema.json). v1 never auto-answers.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version",
+        "file",
+        "types"
+      ],
+      "properties": {
+        "contract_version": {
+          "type": "integer",
+          "enum": [
+            1
+          ]
+        },
+        "file": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "types": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "configured",
+              "answerer",
+              "owner_only_classes",
+              "limits",
+              "rules"
+            ],
+            "properties": {
+              "type": {
+                "enum": [
+                  "direction",
+                  "money",
+                  "publish",
+                  "release",
+                  "fact",
+                  "other"
+                ]
+              },
+              "configured": {
+                "type": "string",
+                "pattern": "^(owner|rule|agent:[a-z0-9][a-z0-9-]{0,39})$"
+              },
+              "answerer": {
+                "type": "string",
+                "pattern": "^(owner|owner \\(policy (rule|agent:[a-z0-9][a-z0-9-]{0,39}) not enabled in this version\\))$"
+              },
+              "owner_only_classes": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "decision",
+                    "staging-merge",
+                    "merge",
+                    "deploy",
+                    "spend",
+                    "publish",
+                    "kill",
+                    "scope"
+                  ]
+                }
+              },
+              "limits": {
+                "description": "Reserved and opaque: stored and shown, never read. Its shape is not part of contract version 1.",
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "rules": {
+                "description": "Reserved and opaque: stored and shown, never read. Its shape is not part of contract version 1.",
+                "type": [
+                  "array",
+                  "null"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "http_channel": {
+      "description": "A runner.json approver.channels[] entry of kind http. url_env / token_env NAME env vars (the URL must be https); the keys are public. owner_keys answer as the owner; client_keys only a class in approver.client_may.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "route",
+        "url_env",
+        "token_env"
+      ],
+      "properties": {
+        "kind": {
+          "const": "http"
+        },
+        "route": {
+          "enum": [
+            "owner",
+            "client"
+          ]
+        },
+        "url_env": {
+          "type": "string",
+          "pattern": "^[A-Z_][A-Z0-9_]{0,63}$"
+        },
+        "token_env": {
+          "type": "string",
+          "pattern": "^[A-Z_][A-Z0-9_]{0,63}$"
+        },
+        "owner_keys": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "ed25519"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]{1,64}$"
+              },
+              "ed25519": {
+                "description": "The raw 32-byte Ed25519 public key in base64url without padding (the JWK `x`). Not a secret.",
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{43}$"
+              }
+            }
+          }
+        },
+        "client_keys": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "ed25519"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]{1,64}$"
+              },
+              "ed25519": {
+                "description": "The raw 32-byte Ed25519 public key in base64url without padding (the JWK `x`). Not a secret.",
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{43}$"
+              }
+            }
+          }
+        }
+      }
+    },
+    "http_gate_request": {
+      "description": "POST <url>/gates (bearer token). Posted only by poll, which snapshots exactly this.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "class",
+        "nonce",
+        "q",
+        "question",
+        "text",
+        "choices"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^G-[a-z0-9-]{1,24}-[0-9a-f]{8}$"
+        },
+        "class": {
+          "enum": [
+            "decision",
+            "staging-merge",
+            "merge",
+            "deploy",
+            "spend",
+            "publish",
+            "kill",
+            "scope"
+          ]
+        },
+        "nonce": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        },
+        "q": {
+          "description": "The full 64-hex sha256 of `question`.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "question": {
+          "type": "string"
+        },
+        "text": {
+          "description": "The whole message; its last line is the machine line `Gate <id> · <class> · <nonce> · q=<16 hex>`.",
+          "type": "string"
+        },
+        "choices": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "yes",
+              "no",
+              "hold"
+            ]
+          }
+        }
+      }
+    },
+    "http_answer": {
+      "description": "One item of GET <url>/gates/<id>/answers (a JSON array). An item that does not verify against a listed key is ignored, logged and alerted once.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "answer",
+        "answered_at",
+        "key_id",
+        "signature"
+      ],
+      "properties": {
+        "answer": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "answered_at": {
+          "description": "ISO-8601 UTC as signed, Z-suffixed (an offset or a space is never verified).",
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?Z$"
+        },
+        "key_id": {
+          "type": "string"
+        },
+        "signature": {
+          "description": "The raw 64-byte Ed25519 signature, base64url without padding, over the UTF-8 of JSON.stringify([id, nonce, class, q, answer, reason, answered_at]) — id, nonce, class and q from the gate's snapshot, reason \"\" when absent.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{86}$"
+        }
+      }
+    },
+    "http_answers": {
+      "description": "GET <url>/gates/<id>/answers.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/http_answer"
+      }
+    },
+    "http_receipt_request": {
+      "description": "POST <url>/gates/<id>/receipt (bearer token): a receipt, reminder or owner copy for that gate. There is no alert endpoint: alerts go to the Slack / Telegram owner channels.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "text"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^G-[a-z0-9-]{1,24}-[0-9a-f]{8}$"
+        },
+        "kind": {
+          "enum": [
+            "receipt",
+            "reminder",
+            "owner-copy"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "pending_gates_row": {
+      "description": "One `- ` line of .plans/pending-gates.md — a projection of the answer store that poll rewrites; an edit answers nothing.",
+      "type": "string",
+      "pattern": "^- G-[a-z0-9-]{1,24}-[0-9a-f]{8} · (decision|staging-merge|merge|deploy|spend|publish|kill|scope|-) · type=(direction|money|publish|release|fact|other|-) · state=(open|hold|answered|closed-expired|void) · asked=(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z|-) · ttl=72h · route=(owner|client|-) · answer=(yes|no|acknowledged|-) · answerer=(owner|owner \\(policy (rule|agent:[a-z0-9][a-z0-9-]{0,39}) not enabled in this version\\)) · source=((owner|client) via [a-z]+:[^ ]+|-) · proof=((channel-identity|signature):[^ ]+|-) · nonce=([0-9a-f]{32}|-) · msg=([a-z]+:[^ ,]+(,[a-z]+:[^ ,]+)*|-) · predicted=(yes|no|hold|-) · predictor=([A-Za-z0-9._:-]{1,64}|-) · unit=\"[^\"]*\" · what=\"[^\"]*\"$"
+    },
+    "decision_log_row": {
+      "description": "The row poll writes into docs/product/decision-log.md for an answered gate.",
+      "type": "string",
+      "pattern": "^\\| \\d{4}-\\d{2}-\\d{2} \\| Gate G-[a-z0-9-]{1,24}-[0-9a-f]{8} \\((decision|staging-merge|merge|deploy|spend|publish|kill|scope)\\) answered (yes|no|acknowledged): [^|]* \\| yes / no <reason> / hold \\| [^|]* · type=(direction|money|publish|release|fact|other) · answerer=(owner|owner \\(policy (rule|agent:[a-z0-9][a-z0-9-]{0,39}) not enabled in this version\\)) · source=(owner|client) via [a-z]+:[^ ]+ · proof=(channel-identity|signature):[^ ]+ · nonce=[0-9a-f]{32} · predicted=(yes|no|hold|-) · predictor=([A-Za-z0-9._:-]{1,64}|-) · user=[^ ]+ · msg=[^ ]* · at=\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z \\| (nothing was fired by the agent; the owner fires or skips it|open a new gate with the opposite ask) \\| decided \\|$"
+    },
+    "event_opened": {
+      "description": "The snapshot. The first `opened` for an id carries every field; a later one only fills null fields and adds message ids.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event",
+        "id",
+        "at",
+        "msgs"
+      ],
+      "properties": {
+        "event": {
+          "const": "opened"
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^G-[a-z0-9-]{1,24}-[0-9a-f]{8}$"
+        },
+        "at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+        },
+        "class": {
+          "enum": [
+            "decision",
+            "staging-merge",
+            "merge",
+            "deploy",
+            "spend",
+            "publish",
+            "kill",
+            "scope",
+            null
+          ]
+        },
+        "type": {
+          "enum": [
+            "direction",
+            "money",
+            "publish",
+            "release",
+            "fact",
+            "other",
+            null
+          ]
+        },
+        "answerer": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^(owner|owner \\(policy (rule|agent:[a-z0-9][a-z0-9-]{0,39}) not enabled in this version\\))$"
+        },
+        "nonce": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{32}$"
+        },
+        "q": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "msgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "what": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "route": {
+          "enum": [
+            "owner",
+            "client",
+            null
+          ]
+        },
+        "asked": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "event_held": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event",
+        "id",
+        "at",
+        "user",
+        "source",
+        "proof",
+        "channel",
+        "reply_id"
+      ],
+      "properties": {
+        "event": {
+          "const": "held"
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^G-[a-z0-9-]{1,24}-[0-9a-f]{8}$"
+        },
+        "at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+        },
+        "user": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string",
+          "pattern": "^(owner|client) via (slack|telegram|http|[a-z]+):[^ ]+$"
+        },
+        "proof": {
+          "type": "string",
+          "pattern": "^(channel-identity|signature):[^ ]+$"
+        },
+        "channel": {
+          "type": "string"
+        },
+        "reply_id": {
+          "type": "string"
+        },
+        "superseded": {
+          "description": "Untimed ✅ reactions from the same approver present when the hold was recorded: they never count as a yes afterwards.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "event_answered": {
+      "description": "The ONE event that answers a gate — written only by poll from a verified channel reply. answer `acknowledged` = a `yes` on an owner-only class (never an action).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event",
+        "id",
+        "at",
+        "answer",
+        "reason",
+        "user",
+        "source",
+        "proof",
+        "channel",
+        "reply_id"
+      ],
+      "properties": {
+        "event": {
+          "const": "answered"
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^G-[a-z0-9-]{1,24}-[0-9a-f]{8}$"
+        },
+        "at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+        },
+        "answer": {
+          "enum": [
+            "yes",
+            "no",
+            "acknowledged"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "user": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string",
+          "pattern": "^(owner|client) via (slack|telegram|http|[a-z]+):[^ ]+$"
+        },
+        "proof": {
+          "type": "string",
+          "pattern": "^(channel-identity|signature):[^ ]+$"
+        },
+        "channel": {
+          "type": "string"
+        },
+        "reply_id": {
+          "type": "string"
+        }
+      }
+    },
+    "event_acted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event",
+        "id",
+        "at",
+        "round"
+      ],
+      "properties": {
+        "event": {
+          "const": "acted"
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^G-[a-z0-9-]{1,24}-[0-9a-f]{8}$"
+        },
+        "at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+        },
+        "round": {
+          "type": "integer"
+        }
+      }
+    },
+    "event_expired": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event",
+        "id",
+        "at"
+      ],
+      "properties": {
+        "event": {
+          "const": "expired"
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^G-[a-z0-9-]{1,24}-[0-9a-f]{8}$"
+        },
+        "at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+        },
+        "forced": {
+          "description": "true = the owner's expire --force.",
+          "type": "boolean"
+        }
+      }
+    },
+    "event_void": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event",
+        "id",
+        "at",
+        "why"
+      ],
+      "properties": {
+        "event": {
+          "const": "void"
+        },
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+        },
+        "why": {
+          "type": "string"
+        },
+        "line": {
+          "description": "Void that one earlier line of the store; absent = void the gate.",
+          "type": "integer"
+        }
+      }
+    },
+    "answers_event": {
+      "description": "One line of <state>/answers.jsonl.",
+      "oneOf": [
+        {
+          "$ref": "#/definitions/event_opened"
+        },
+        {
+          "$ref": "#/definitions/event_held"
+        },
+        {
+          "$ref": "#/definitions/event_answered"
+        },
+        {
+          "$ref": "#/definitions/event_acted"
+        },
+        {
+          "$ref": "#/definitions/event_expired"
+        },
+        {
+          "$ref": "#/definitions/event_void"
+        }
+      ]
+    },
+    "outbox_event": {
+      "description": "One line of <state>/outbox.jsonl — append-only; a later line with the same seq is the update.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "seq",
+        "at",
+        "id",
+        "channel",
+        "kind",
+        "text",
+        "question",
+        "sent_at",
+        "message_id"
+      ],
+      "properties": {
+        "seq": {
+          "type": "integer"
+        },
+        "at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+        },
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "channel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "enum": [
+            "gate",
+            "reminder",
+            "receipt",
+            "owner-copy",
+            "alert"
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "question": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sent_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}
