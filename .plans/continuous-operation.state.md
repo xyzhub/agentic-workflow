@@ -19,7 +19,7 @@ Status: active
 
 Estimate: 10 sessions
 Sessions used: 12
-Reviewer runs: 21
+Reviewer runs: 22
 
 _The budget lines above are read by the mission-budget hook every turn.
 `Estimate: 6` = the six briefs S0–S5 (mode `phases`, owner-locked in brief
@@ -241,4 +241,4 @@ S1; OQ-10 before S1b; the rest of OQ-8 and OQ-9 before S4._
 
 - 2026-10-27 planned: trio authored from `docs/product/decisions/2026-10-27-continuous-operation-brief.md` (L1–L5 + the Source-of-truth and Docs-vs-code principles; L3 as refined: per-client subscription, NO account check, no API key) + memos D1-A/D2/D3-B/D4-C/D5-A/D6-A/D7-B as far as L1 allows + the EGM borrows + counsel; mode `phases`, Estimate 6 (owner lock; checkpoints inside sessions), build branch `feat/continuous-operation`, version 1.70.0; OQ-1..5 to the owner before S0; S1 gated on OB-32 fired (S0).
 
-Next up: S4b running (session 12; N1 first, then the brief + F2 + ckpt-s4 advisories M3/M6/receipt-edit) → ckpt-s4b (also closes S4/N1) → S5 (13; + ckpt-s2 run.md advisories 1/3/4, ckpt-s3 advisories 1/2/4/6). Estimate 10, overrun stop 15.
+Next up: ckpt-s4b running (Fable, 5390d11..a9cd7b2 incl. N1 af2619c, spawned 2026-12-26) → S5 (13; + ckpt-s2 run.md advisories 1/3/4, ckpt-s3 advisories 1/2/4/6). Estimate 10, overrun stop 15.
