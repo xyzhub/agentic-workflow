@@ -82,8 +82,8 @@
 // answers.jsonl / outbox.jsonl / telegram.offset (tools/gate.mjs), TAMPERED.
 // Config: <project>/.claude/runner.json (templates/runner-config.json).
 // Integrity (AC-42): PROTECTED is hashed at begin and re-hashed before record;
-// owner-side writes to it (resume here, gate.mjs poll; /connect approver
-// later) refuse while roundHeld(cwd). begin and record refuse when
+// owner-side writes to it (resume here, gate.mjs poll / expire --force /
+// approver --set) refuse while roundHeld(cwd). begin and record refuse when
 // AGENTIC_WORKFLOW_UNATTENDED=1 is in their own environment.
 // Everything printed or logged passes through tools/redact.mjs.
 
@@ -98,7 +98,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { redact } from './redact.mjs';
 import { FORBIDDEN, parseStream, advisorOffOf, ADVISOR_CAP_DEFAULT } from './run-claude.mjs';
-import { poll as gatePoll, gateView, gateRows, markActed, reconcile, UNIT_RE } from './gate.mjs';
+import { poll as gatePoll, gateView, gateRows, markActed, reconcile, UNIT_RE, policyLines, keyLines } from './gate.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 export const PLUGIN_ROOT = path.resolve(path.dirname(SELF), '..');
@@ -110,14 +110,17 @@ export const OUTCOMES = ['done', 'budget-stop', 'overrun-stop', 'gate-pending', 
 export const AUTH_RE = /401|Login expired|not logged in|please run \/login|invalid api key|authentication/i;
 const MODES = new Set(['auto', 'acceptEdits', 'default', 'plan', 'dontAsk']);
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-// The protected set (AC-42). S4b appends .claude/gate-policy.json.
+// The protected set (AC-42): who may answer (runner.json, gate-policy.json), the answers,
+// the counters, and the offsets only the owner-side poll moves (telegram.offset, alerts.sent).
 export const PROTECTED = [
   { root: 'project', rel: '.claude/runner.json' },
+  { root: 'project', rel: '.claude/gate-policy.json' },
   { root: 'state', rel: 'daily.json' },
   { root: 'state', rel: 'backoff.json' },
   { root: 'state', rel: 'rounds.log' },
   { root: 'state', rel: 'answers.jsonl' },
   { root: 'state', rel: 'telegram.offset' },
+  { root: 'state', rel: 'alerts.sent' },
   { root: 'state', rel: 'TAMPERED' },
 ];
 
@@ -406,7 +409,13 @@ export function readStop(sd) {
   } catch { return null; }
 }
 function writeStop(sd, reason, now = Date.now()) { write0600(path.join(sd, 'STOP'), `${String(reason).replace(/\s+/g, '-')} ${utcSec(now)}\n`); }
-function alert(sd, body, now = Date.now()) { append0600(path.join(sd, 'alerts.log'), `${redact(`alert: ${utcSec(now)} ${body}`)}\n`); }
+// A fragment a round left at the end of alerts.log must not swallow this alert's `alert: ` prefix (N1).
+function alert(sd, body, now = Date.now()) {
+  const p = path.join(sd, 'alerts.log');
+  let lead = '';
+  try { const b = readFileSync(p); lead = b.length && b[b.length - 1] !== 0x0a ? '\n' : ''; } catch { /* none yet */ }
+  append0600(p, `${lead}${redact(`alert: ${utcSec(now)} ${body}`).replace(/[\r\n]+/g, ' ')}\n`);
+}
 function alertedToday(sd, word, now) {
   try { return readFileSync(path.join(sd, 'alerts.log'), 'utf8').split('\n').some((l) => l.startsWith(`alert: ${utcDate(now)}`) && l.includes(word)); } catch { return false; }
 }
@@ -502,6 +511,9 @@ const nextText = (s) => String(s || '').replace(/^Next up:[ \t]*/, '').replace(/
 // adv= is the LAST field: <model> (requested and launched), off, or
 // off(<reason>) when a requested advisor was not used.
 export const ADVISOR_OFF_REASONS = ['rejected', 'below-rank'];
+// F2: `classify --advisor-off` echoes the supervisor's relaunch only (`rejected`); classify
+// derives `below-rank` itself from the turn's output, so the flag never carries it.
+export const RELAUNCH_OFF_REASONS = ['rejected'];
 export const advField = (advisor, off) => (advisor ? (off ? `off(${off})` : advisor) : 'off');
 export function roundLine(f) {
   return `round: ${f.project} #${f.round} ${utcMin(f.start_ms)} ${f.outcome} unit=${unitTag(f.unit)} tokens=${f.tokens}/${f.tick_budget} next="${nextText(f.next)}" ledger=${f.ledger || 'none'} v=${f.version} adv=${f.adv || 'off'}`;
@@ -725,7 +737,7 @@ const modelUsageSum = (mu) => (mu && typeof mu === 'object'
   : null);
 
 export function classify(cwd, { round, eventsPath, exitCode = null, stderrPath = null, advisorOff: relaunchOff = null }) {
-  if (relaunchOff != null && !ADVISOR_OFF_REASONS.includes(relaunchOff)) throw new UsageError(`--advisor-off must be one of ${ADVISOR_OFF_REASONS.join(', ')}`);
+  if (relaunchOff != null && !RELAUNCH_OFF_REASONS.includes(relaunchOff)) throw new UsageError(`--advisor-off takes only ${RELAUNCH_OFF_REASONS.join(', ')} (below-rank is derived by classify, never passed)`);
   const sd = stateDir(cwd);
   const cfg = readConfig(cwd);
   const n = Number(round);
@@ -1060,6 +1072,8 @@ export async function resume(cwd, { confirm = false, gateDeps = {} } = {}) {
       `  owner_ids: ${(a.owner_ids || []).join(', ') || 'none'}`, `  client_ids: ${(a.client_ids || []).join(', ') || 'none'}`,
       `  client_may: ${(a.client_may || []).join(', ') || 'none'}`);
   } catch (e) { cfgOk = false; lines.push(`  runner.json is unreadable (${e.message}) — fix it, then resume again`); }
+  lines.push(...keyLines(cwd));
+  try { lines.push(...policyLines(cwd)); } catch (e) { cfgOk = false; lines.push(`  .claude/gate-policy.json is invalid (${e.message}) — fix it, then resume again`); }
   const rc = await reconcile({ cwd, baseline: t.baseline || null, dryRun: !confirm, ...gateDeps });
   lines.push(...rc.lines);
   if (!confirm || !cfgOk) {

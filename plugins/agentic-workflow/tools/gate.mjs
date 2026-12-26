@@ -2,47 +2,88 @@
 // gate.mjs — owner gates, answered ONLY by a verified channel reply. Zero deps; Node >= 18.
 //
 //   node gate.mjs open --class <class> --what "<one line>" [--does "<line>"] [--yes "<line>"]
-//                      [--no "<line>"] [--type <type>] [--unit "<slash command>"] [--link <https url>]
+//                      [--no "<line>"] [--type <type>] [--unit "<slash command>"] [--link <https url>] [--json]
 //       The ONE gate call a model may make. Writes the .plans/pending-gates.md row FIRST, then
-//       the outbox line(s), then sends to every channel whose route is approver.route (client
-//       route: a one-line owner copy to every route "owner" channel; none → exit 1). No channel
-//       at all: row + outbox are written, exit 0, the gate waits until a channel exists.
-//   node gate.mjs poll
+//       the outbox line(s), then sends to every Slack / Telegram channel whose route is
+//       approver.route (an http channel is posted by the next poll). Client route: a one-line
+//       owner copy to every route "owner" channel; none → exit 1. No channel at all: row +
+//       outbox are written, exit 0, the gate waits. A .claude/gate-policy.json entry naming a
+//       non-owner answerer for a merge / deploy / spend / publish / kill / scope gate → exit 1,
+//       nothing written (L2).
+//   node gate.mjs poll [--json]
 //       Run by runner.mjs next / wait, never by a round (refused, exit 40, while a round holds
-//       the lock; the gate guard blocks it from unattended Bash). Flushes the outbox in order →
-//       snapshots each new row from the BOT-AUTHORED message (the row is only a pointer) →
-//       reads replies / reactions / button taps from the transport API → verifies the sender →
-//       appends to <state>/answers.jsonl → rewrites the row and the decision-log row FROM the
-//       store → the TTL pass.
-//   node gate.mjs status [<id>]   open gates with age; no network. Unknown id → 2.
+//       the lock; the gate guard blocks it from unattended Bash). Snapshots each new row from the
+//       BOT-AUTHORED message (the row is only a pointer) → flushes the outbox in order (an http
+//       gate is snapshotted as posted) → reads replies / reactions / buttons / signed http
+//       answers → verifies the sender → appends to <state>/answers.jsonl → the TTL pass →
+//       delivers new `alert: ` lines of <state>/alerts.log to the owner channels → rewrites the
+//       row and the decision-log row FROM the store.
+//   node gate.mjs status [<id>] [--json]   open gates with age (--json: every gate, the
+//                                 read-only projection); no network. Unknown id → 2.
 //   node gate.mjs expire          the TTL pass alone: reminders at 24 h / 48 h, closed-expired at 72 h.
+//   node gate.mjs expire --force <id>   the owner withdraws an OPEN gate now (closed-expired,
+//                                 never a yes or a no); any other state → 2.
+//   node gate.mjs predict <id> --answer <yes|no|hold> --by <name>
+//       A shadow prediction on an OPEN gate's row (predicted / predictor). Never changes a
+//       state; poll never reads it; copied to the decision-log row when the owner answers.
+//       Answered, closed-expired, void or unknown id → 2, nothing written.
+//   node gate.mjs policy show [--json]   the resolved .claude/gate-policy.json table. Per type
+//       { answerer: owner | rule | agent:<name>, limits: {…}, rules: […] }; no file or no entry →
+//       owner. v1 never auto-answers: a rule / agent entry is recorded on the row as
+//       `owner (policy <x> not enabled in this version)` and the gate goes to the owner.
+//       limits and rules are reserved and opaque — stored and shown, never read; their shape
+//       is not part of contract version 1.
+//   node gate.mjs approver [--set '<approver JSON>']   print / write runner.json `approver`
+//       (an owner shell line: refused, exit 40, while a round holds the lock).
 //   node gate.mjs reconcile       dry run of the post-tamper re-verification (`runner.mjs resume
 //                                 --confirm-approvers` runs it for real). No TAMPERED → 2.
 //
 // There is NO answer / record / approve verb: a gate moves only when `poll` reads an
 // allow-listed sender's reply from the transport. record() is internal and refuses a call
 // without a channel proof. The verb is always the FIRST argument (the guard matches on it).
-// The transport hosts are fixed (slack.com, api.telegram.org): no flag, no env, no config key
-// changes them — only a harness that imports this module passes deps.baseUrl.
+// The Slack and Telegram hosts are fixed (slack.com, api.telegram.org); an http channel's
+// URL is read from the env var NAMED by its url_env (https only). Only a harness that
+// imports this module passes deps.baseUrl.
 //
-// Exit: 0 done · 1 usage / validation, nothing written · 2 refused (unknown id, nothing to
-// reconcile) · 40 busy (a round holds the lock).
+// Channels (runner.json approver.channels[]): slack / telegram { kind, route, token_env,
+// chat_env } — proof `channel-identity:<user id>` for an id in owner_ids / client_ids;
+// http { kind: "http", route, url_env, token_env, owner_keys: [{ id, ed25519 }], client_keys }
+// — POST <url>/gates {id, class, nonce, q, question, text, choices}; GET <url>/gates/<id>/answers
+// → [{ answer, reason, answered_at, key_id, signature }]; POST <url>/gates/<id>/receipt
+// {id, kind, text}; bearer token from token_env. An answer counts only when `signature` (raw
+// 64 bytes, base64url, no padding) is an Ed25519 signature by a listed key (raw 32 bytes,
+// base64url — the JWK x) over the UTF-8 of JSON.stringify([id, nonce, class, q, answer,
+// reason, answered_at]) with id, nonce, class and q (64 hex) from the snapshot; reason "" when
+// absent. owner_keys answer as the owner; client_keys only a class in client_may. Proof
+// `signature:<key id>`, source `<owner|client> via http:<key id>`. The first valid answer on
+// any channel consumes the nonce; every channel of the gate gets the receipt.
 //
-// Grammars (defined here; S4b documents them in the contract):
+// Exit: 0 done · 1 usage / validation, nothing written · 2 refused (unknown id, wrong state,
+// nothing to reconcile) · 40 busy (a round holds the lock).
+//
+// Grammars (frozen in templates/gate-contract.schema.json, contract_version 1):
 //   row  `- <id> · <class> · type=<t> · state=<open|hold|answered|closed-expired|void> · asked=<UTC>
-//        · ttl=72h · route=<owner|client> · answer=<yes|no|acknowledged|-> · answerer=owner
-//        · source=<…|-> · proof=<…|-> · nonce=<32 hex> · msg=<channel>:<message id>[,…]|-
-//        · predicted=<…|-> · predictor=<…|-> · unit="<slash command>" · what="<one line>"`
-//   answers.jsonl events: opened {id, at, class, type, nonce, q, msgs, unit, what, route} (the
-//        snapshot; a later `opened` only fills null fields / adds message ids) · held · answered
-//        {id, at, answer, reason, user, source, proof, channel, reply_id} · acted {id, at, round}
-//        · expired {id, at} · void {id, at, why[, line]} (line = void that one line; none = the gate)
+//        · ttl=72h · route=<owner|client> · answer=<yes|no|acknowledged|-> · answerer=<owner|owner
+//        (policy <x> not enabled in this version)> · source=<…|-> · proof=<…|-> · nonce=<32 hex>
+//        · msg=<channel>:<message id>[,…]|- · predicted=<yes|no|hold|-> · predictor=<name|->
+//        · unit="<slash command>" · what="<one line>"`
+//   answers.jsonl events: opened {id, at, class, type, answerer, nonce, q, msgs, unit, what,
+//        route, asked} (the snapshot; a later `opened` only fills null fields / adds message ids)
+//        · held {…, superseded?} · answered {id, at, answer, reason, user, source, proof, channel,
+//        reply_id} · acted {id, at, round} · expired {id, at[, forced]} · void {id, at, why[, line]}
+//        (line = void that one line; none = the gate)
 //   outbox.jsonl {seq, at, id, channel, kind: gate|reminder|receipt|owner-copy|alert, text,
 //        question, sent_at, message_id} — append-only; a later line with the same seq is the update.
-// The sent gate ends with `Gate <id> · <class> · <nonce> · q=<first 16 hex of sha256(question)>`;
-// class, nonce and q enter the snapshot from that bot-authored line, never from the row.
+// The sent gate's question (hashed into q) is its first four lines plus, with --unit, the line
+// `On yes the runner starts: <unit>`; the message ends with
+// `Gate <id> · <class> · <nonce> · q=<first 16 hex of sha256(question)>`. class, nonce, q, what
+// and unit enter the snapshot from that bot-authored message, never from the row.
+//
+// Contract: every --json shape, the http wire shapes, the exit codes and the three grammars
+// are templates/gate-contract.schema.json, contract_version 1. A shape change needs a
+// contract_version bump and a CHANGELOG line.
 
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createPublicKey, randomBytes, verify as edVerify } from 'node:crypto';
 import {
   appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync,
   rmSync, statSync, writeFileSync,
@@ -50,7 +91,7 @@ import {
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { redact } from './redact.mjs';
-import { stateDir, readConfig, roundHeld } from './runner.mjs';
+import { stateDir, readConfig, roundHeld, ownerWrite } from './runner.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 export const CLASSES = ['decision', 'staging-merge', 'merge', 'deploy', 'spend', 'publish', 'kill', 'scope'];
@@ -65,6 +106,13 @@ export const REACTIONS = { white_check_mark: 'yes', x: 'no', raised_hand: 'hold'
 const HOUR = 3600000;
 const DELAYED_MS = 5 * 60000;
 const HOSTS = { slack: 'https://slack.com', telegram: 'https://api.telegram.org' };
+export const CONTRACT_VERSION = 1;
+export const CHOICES = ['yes', 'no', 'hold'];
+const KEY_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const B64URL_RE = /^[A-Za-z0-9_-]+$/;
+const NAME_RE = /^[A-Za-z0-9._:-]{1,64}$/;
+const ANSWERER_RE = /^(owner|rule|agent:[a-z0-9][a-z0-9-]{0,39})$/;
+const POLICY_FILE = '.claude/gate-policy.json';
 const SEP = ' · ';
 export const ID_RE = /^G-[a-z0-9-]{1,24}-[0-9a-f]{8}$/;
 export const UNIT_RE = /^\/agentic-workflow:[a-z][a-z-]*( [A-Za-z0-9._:-]+){0,3}$/;
@@ -116,10 +164,15 @@ export const tamperedPath = (sd) => path.join(sd, 'TAMPERED');
 export function rowLine(g) {
   const f = (v) => (v == null || v === '' ? '-' : String(v));
   return `- ${g.id}${SEP}${g.class || '-'}${SEP}type=${f(g.type)}${SEP}state=${g.state}${SEP}asked=${f(g.asked)}${SEP}ttl=${TTL_H}h`
-    + `${SEP}route=${f(g.route)}${SEP}answer=${f(g.answer)}${SEP}answerer=owner${SEP}source=${f(g.source)}${SEP}proof=${f(g.proof)}`
+    + `${SEP}route=${f(g.route)}${SEP}answer=${f(g.answer)}${SEP}answerer=${answererText(g.answerer)}${SEP}source=${f(g.source)}${SEP}proof=${f(g.proof)}`
     + `${SEP}nonce=${f(g.nonce)}${SEP}msg=${g.msgs && g.msgs.length ? g.msgs.join(',') : '-'}${SEP}predicted=${f(g.predicted)}`
     + `${SEP}predictor=${f(g.predictor)}${SEP}unit="${oneLine(g.unit || '')}"${SEP}what="${oneLine(g.what || '')}"`;
 }
+// `owner`, or `owner (policy <x> not enabled in this version)` (AC-37) — never anything else.
+const ANSWERER_NOTE_RE = /^owner \(policy (rule|agent:[a-z0-9][a-z0-9-]{0,39}) not enabled in this version\)$/;
+const answererText = (a) => (a && ANSWERER_NOTE_RE.test(a) ? a : 'owner');
+// A shadow prediction read back from the child-writable row: only these shapes pass.
+const predOk = (p, by) => (CHOICES.includes(p) && NAME_RE.test(by || '') ? { predicted: p, predictor: by } : { predicted: null, predictor: null });
 export function parseRow(line) {
   if (!line.startsWith('- ')) return null;
   const parts = line.slice(2).split(SEP);
@@ -189,10 +242,10 @@ export function project(entries) {
     if (ev.event === 'opened') {
       const msgs = Array.isArray(ev.msgs) ? ev.msgs.filter((m) => typeof m === 'string') : [];
       if (!g) {
-        g = { id: ev.id, at: ev.at, class: ev.class ?? null, type: ev.type ?? null, nonce: ev.nonce ?? null, q: ev.q ?? null, msgs: [], unit: ev.unit ?? null, what: ev.what ?? null, route: ev.route ?? null, asked: ev.asked ?? null, state: 'open', n };
+        g = { id: ev.id, at: ev.at, class: ev.class ?? null, type: ev.type ?? null, answerer: ev.answerer ?? null, nonce: ev.nonce ?? null, q: ev.q ?? null, msgs: [], unit: ev.unit ?? null, what: ev.what ?? null, route: ev.route ?? null, asked: ev.asked ?? null, state: 'open', n };
         gates.set(ev.id, g);
       } else {
-        for (const k of ['class', 'nonce', 'q', 'type', 'unit', 'what']) if (g[k] == null && ev[k] != null) g[k] = ev[k];
+        for (const k of ['class', 'nonce', 'q', 'type', 'answerer', 'unit', 'what']) if (g[k] == null && ev[k] != null) g[k] = ev[k];
       }
       for (const m of msgs) { if (!usedMsgs.has(m)) usedMsgs.set(m, ev.id); if (usedMsgs.get(m) === ev.id && !g.msgs.includes(m)) g.msgs.push(m); }
       continue;
@@ -253,7 +306,7 @@ function outboxOnce(sd, o, now) {
 }
 
 // ── alerts (appended like runner.mjs alert(); delivery is S4b's) ───────────
-function alert(sd, body, now, env = process.env) { append0600(path.join(sd, 'alerts.log'), `${redact(`alert: ${utcSec(now)} ${body}`, env)}\n`); }
+function alert(sd, body, now, env = process.env) { appendLine(path.join(sd, 'alerts.log'), redact(`alert: ${utcSec(now)} ${body}`, env).replace(/[\r\n]+/g, ' ')); }
 function alertOnce(sd, key, body, now, env) {
   const t = readText(path.join(sd, 'alerts.log')) || '';
   if (t.includes(key)) return;
@@ -272,8 +325,28 @@ export function approverOf(cfg) {
   channels.forEach((c, i) => {
     if (!c || typeof c !== 'object') throw new GateError(1, `approver.channels[${i}] must be an object`);
     if (!Object.prototype.hasOwnProperty.call(CHANNELS, c.kind)) throw new GateError(1, `approver.channels[${i}].kind must be one of ${Object.keys(CHANNELS).join(', ')}`);
-    for (const k of ['token_env', 'chat_env']) if (!ENV_NAME_RE.test(String(c[k] || ''))) throw new GateError(1, `approver.channels[${i}].${k} must be an env var NAME (never a value)`);
+    const envKeys = c.kind === 'http' ? ['url_env', 'token_env'] : ['token_env', 'chat_env'];
+    for (const k of envKeys) if (!ENV_NAME_RE.test(String(c[k] || ''))) throw new GateError(1, `approver.channels[${i}].${k} must be an env var NAME (never a value)`);
     if (!['owner', 'client'].includes(c.route)) throw new GateError(1, `approver.channels[${i}].route must be owner or client`);
+    const allowed = c.kind === 'http' ? ['kind', 'route', 'url_env', 'token_env', 'owner_keys', 'client_keys'] : ['kind', 'route', 'token_env', 'chat_env'];
+    const extra = Object.keys(c).filter((k) => !allowed.includes(k));
+    if (extra.length) throw new GateError(1, `approver.channels[${i}] has unknown key(s) ${extra.join(', ')} (a ${c.kind} channel takes ${allowed.join(', ')})`);
+    if (c.kind === 'http') {
+      const seen = new Set();
+      for (const list of ['owner_keys', 'client_keys']) {
+        const v = c[list] == null ? [] : c[list];
+        if (!Array.isArray(v)) throw new GateError(1, `approver.channels[${i}].${list} must be an array of { id, ed25519 }`);
+        v.forEach((k, j) => {
+          const at = `approver.channels[${i}].${list}[${j}]`;
+          if (!k || typeof k !== 'object' || Object.keys(k).some((x) => x !== 'id' && x !== 'ed25519')) throw new GateError(1, `${at} must be exactly { id, ed25519 }`);
+          if (!KEY_ID_RE.test(String(k.id || ''))) throw new GateError(1, `${at}.id must match ${KEY_ID_RE.source}`);
+          if (seen.has(k.id)) throw new GateError(1, `${at}.id ${k.id} is listed twice`);
+          seen.add(k.id);
+          publicKeyOf(k.ed25519, at);
+        });
+      }
+      if (!seen.size) throw new GateError(1, `approver.channels[${i}] (http) lists no key — nothing could ever answer on it`);
+    }
   });
   const ids = (k) => { const v = a[k] == null ? [] : a[k]; if (!Array.isArray(v) || v.some((x) => typeof x !== 'string' || !x)) throw new GateError(1, `approver.${k} must be an array of ids`); return v; };
   const clientMay = ids('client_may');
@@ -281,13 +354,89 @@ export function approverOf(cfg) {
   if (bad.length) throw new GateError(1, `approver.client_may may list only ${CLIENT_DELEGABLE.join(', ')} (L2) — not ${bad.join(', ')}`);
   return { route, channels, owner_ids: ids('owner_ids'), client_ids: ids('client_ids'), client_may: clientMay };
 }
+// ── policy (AC-37): owner-written, read and recorded, never executed in v1 ──
+// .claude/gate-policy.json: { "<type>": { "answerer": "owner"|"rule"|"agent:<name>",
+// "limits": {…}, "rules": […] } }. limits / rules are reserved and opaque: stored and
+// shown, never read inside. No file / no entry → owner.
+export function readPolicy(cwd) {
+  const p = path.join(cwd, POLICY_FILE);
+  const t = readText(p);
+  if (t == null) return { file: null, types: {} };
+  let o;
+  try { o = JSON.parse(t); } catch (e) { throw new GateError(1, `${POLICY_FILE} is not valid JSON (${oneLine(e.message, 80)})`); }
+  return { file: POLICY_FILE, types: validatePolicy(o) };
+}
+export function validatePolicy(o) {
+  if (!o || typeof o !== 'object' || Array.isArray(o)) throw new GateError(1, `${POLICY_FILE} must be an object keyed by gate type`);
+  const types = {};
+  for (const [k, e] of Object.entries(o)) {
+    if (k === '$schema' || k === '$comment') { if (typeof e !== 'string') throw new GateError(1, `${POLICY_FILE} ${k} must be a string`); continue; }
+    if (!TYPES.includes(k)) throw new GateError(1, `${POLICY_FILE}: unknown type ${oneLine(k, 30)} (types: ${TYPES.join(', ')})`);
+    if (!e || typeof e !== 'object' || Array.isArray(e)) throw new GateError(1, `${POLICY_FILE}.${k} must be an object`);
+    const bad = Object.keys(e).filter((x) => !['answerer', 'limits', 'rules'].includes(x));
+    if (bad.length) throw new GateError(1, `${POLICY_FILE}.${k} has unknown key(s) ${bad.join(', ')}`);
+    if (!ANSWERER_RE.test(String(e.answerer || ''))) throw new GateError(1, `${POLICY_FILE}.${k}.answerer must be owner, rule or agent:<name>`);
+    if (e.limits != null && (typeof e.limits !== 'object' || Array.isArray(e.limits))) throw new GateError(1, `${POLICY_FILE}.${k}.limits must be an object (reserved; its shape is not part of contract version 1)`);
+    if (e.rules != null && !Array.isArray(e.rules)) throw new GateError(1, `${POLICY_FILE}.${k}.rules must be an array (reserved; its shape is not part of contract version 1)`);
+    types[k] = { answerer: e.answerer, limits: e.limits ?? null, rules: e.rules ?? null };
+  }
+  return types;
+}
+// → { answerer: 'owner' | 'owner (policy <x> not enabled in this version)', configured }.
+// A non-owner entry on an L2 class is a validation error: a policy can never lift L2.
+export function resolveAnswerer(type, cls, policy) {
+  const e = policy && policy.types ? policy.types[type] : null;
+  const configured = e ? e.answerer : 'owner';
+  if (configured === 'owner') return { answerer: 'owner', configured };
+  if (OWNER_ONLY.includes(cls)) throw new GateError(1, `${POLICY_FILE}: type ${type} names answerer ${configured}, but a ${cls} gate is owner-only (L2: merge, deploy, spend, publish, kill and scope stay the owner's) — fix the policy; nothing was written`);
+  return { answerer: `owner (policy ${configured} not enabled in this version)`, configured };
+}
+export function policyShow(cwd) {
+  const pol = readPolicy(cwd);
+  const types = TYPES.map((type) => {
+    const e = pol.types[type] || null;
+    const configured = e ? e.answerer : 'owner';
+    const classes = CLASSES.filter((c) => TYPE_OF[c] === type);
+    return { type, configured, answerer: configured === 'owner' ? 'owner' : `owner (policy ${configured} not enabled in this version)`,
+      owner_only_classes: classes.filter((c) => OWNER_ONLY.includes(c)), limits: e ? e.limits : null, rules: e ? e.rules : null };
+  });
+  return { contract_version: CONTRACT_VERSION, file: pol.file, types };
+}
+export function policyLines(cwd) {
+  const s = policyShow(cwd);
+  return [`gate policy (${s.file || 'no .claude/gate-policy.json — every type: owner'}); v1 never auto-answers:`,
+    ...s.types.map((t) => `  ${t.type}: ${t.answerer}${t.owner_only_classes.length && t.configured !== 'owner' ? ` — refused for ${t.owner_only_classes.join(', ')} gates (L2)` : ''}${t.limits ? ` · limits ${JSON.stringify(t.limits)}` : ''}${t.rules ? ` · rules ${JSON.stringify(t.rules)}` : ''}`)];
+}
+// The http channels' key ids and public keys (not secrets) — what resume shows after a tamper (G2).
+export function keyLines(cwd) {
+  let ap;
+  try { ({ ap } = loadApprover(cwd)); } catch (e) { return [`  http keys: runner.json approver is invalid (${e.message})`]; }
+  const out = [];
+  for (const c of ap.channels.filter((x) => x.kind === 'http')) {
+    for (const list of ['owner_keys', 'client_keys']) for (const k of c[list] || []) out.push(`  http:${c.url_env} ${list === 'owner_keys' ? 'owner' : 'client'} key ${k.id}: ${k.ed25519}`);
+  }
+  return out;
+}
+
 function loadApprover(cwd) {
   let cfg;
   try { cfg = readConfig(cwd); } catch (e) { throw new GateError(1, e.message); }
   return { cfg, ap: approverOf(cfg) };
 }
+// A public key = the raw 32-byte Ed25519 key in base64url without padding (JWK `x`).
+export function publicKeyOf(x, at = 'key') {
+  if (typeof x !== 'string' || !B64URL_RE.test(x) || Buffer.from(x, 'base64url').length !== 32) throw new GateError(1, `${at}.ed25519 must be a raw 32-byte Ed25519 public key in base64url without padding (43 characters)`);
+  try { return createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x }, format: 'jwk' }); } catch { throw new GateError(1, `${at}.ed25519 is not a valid Ed25519 public key`); }
+}
 function bindChannels(ap, { env, baseUrl, fetchImpl }) {
   return ap.channels.map((c) => {
+    if (c.kind === 'http') {
+      const url = env[c.url_env] || '';
+      const keys = (list) => (c[list] || []).map((k) => ({ id: k.id, ed25519: k.ed25519, key: publicKeyOf(k.ed25519) }));
+      // The URL comes from the env NAME the owner configured; only a harness passes baseUrl.
+      return { kind: 'http', route: c.route, chat: c.url_env, token: env[c.token_env] || '', token_env: c.token_env, url_env: c.url_env, name: `http:${c.url_env}`,
+        base: baseUrl || (/^https:\/\/[^\s]+$/.test(url) ? url.replace(/\/+$/, '') : ''), urlSet: !!url, fetch: fetchImpl, impl: CHANNELS.http, cache: {}, owner_keys: keys('owner_keys'), client_keys: keys('client_keys') };
+    }
     const chat = env[c.chat_env] || '';
     return { kind: c.kind, route: c.route, chat, token: env[c.token_env] || '', token_env: c.token_env, chat_env: c.chat_env, name: `${c.kind}:${chat || `?${c.chat_env}`}`,
       base: baseUrl || HOSTS[c.kind], fetch: fetchImpl, impl: CHANNELS[c.kind], cache: {} };
@@ -336,7 +485,7 @@ export const CHANNELS = {
         const rx = await slackGet(c, 'reactions.get', { channel: chat, timestamp: ts, full: 'true' });
         for (const x of (rx.message && Array.isArray(rx.message.reactions) ? rx.message.reactions : [])) {
           if (!REACTIONS[x.name]) continue;
-          for (const u of (Array.isArray(x.users) ? x.users : [])) replies.push({ mid, reply_id: `${mid}#${x.name}:${u}`, user: u, bot_id: null, answer: REACTIONS[x.name], ts: Number.MAX_SAFE_INTEGER });
+          for (const u of (Array.isArray(x.users) ? x.users : [])) replies.push({ mid, reply_id: `${mid}#${x.name}:${u}`, user: u, bot_id: null, answer: REACTIONS[x.name], ts: Number.MAX_SAFE_INTEGER, untimed: true });
         }
       }
       return { parents, replies };
@@ -390,7 +539,76 @@ export const CHANNELS = {
     },
     async receipt(c, mid, text) { const [chat, id] = mid.split('/'); await tg(c, 'editMessageText', { chat_id: chat, message_id: Number(id), text }); },
   },
+  // AC-38: a generic server channel. The server carries bytes; it never says who answered —
+  // an answer counts only with an Ed25519 signature by a key listed in runner.json over
+  // JSON.stringify([id, nonce, class, q, answer, reason, answered_at]), where id, nonce,
+  // class and q come from the `opened` snapshot (what poll posted), never from the body.
+  http: {
+    name: 'http',
+    selfBound: true, // bound by the signature, not by a re-read message
+    alerts: false, // no alert wire shape: alerts go to the Slack / Telegram owner channels
+    edits: false, // no message to edit: the outbox receipt is the one POST /gates/<id>/receipt
+    async send(c, text, { kind = 'gate', id = null, question = null } = {}) {
+      if (kind === 'gate') {
+        const ml = machineLine(text);
+        if (!ml || typeof question !== 'string') throw new Error('http: a gate line without its machine line or question');
+        await httpCall(c, 'POST', '/gates', { id: ml.id, class: ml.cls, nonce: ml.nonce, q: sha(question), question, text, choices: CHOICES });
+        return `${c.chat}/${ml.id}`;
+      }
+      if (!id || !ID_RE.test(id)) throw new Error(`http: a ${kind} line carries no gate id`);
+      await httpCall(c, 'POST', `/gates/${id}/receipt`, { id, kind, text });
+      return `${c.chat}/${id}`;
+    },
+    async fetchReplies(c, mids, ctx) {
+      const parents = new Map();
+      const replies = [];
+      const sent = readOutbox(ctx.sd);
+      for (const mid of mids) {
+        const id = mid.slice(mid.indexOf('/') + 1);
+        if (!ID_RE.test(id)) continue;
+        const l = [...sent].reverse().find((x) => x.kind === 'gate' && x.message_id === `http:${mid}`);
+        parents.set(mid, l ? { text: String(l.text || ''), bot: true } : null);
+        const arr = await httpCall(c, 'GET', `/gates/${id}/answers`);
+        if (!Array.isArray(arr)) throw new Error('http GET answers: not a JSON array');
+        for (const a of arr.slice(0, 200)) {
+          if (!a || typeof a !== 'object' || Array.isArray(a)) continue;
+          const word = CHOICES.includes(a.answer) ? a.answer : undefined;
+          replies.push({ mid, reply_id: `${mid}#${sha(JSON.stringify([a.key_id, a.answer, a.reason, a.answered_at, a.signature])).slice(0, 16)}`,
+            user: typeof a.key_id === 'string' ? a.key_id : null, answer: word, text: word ? undefined : String(a.answer ?? ''),
+            reason: typeof a.reason === 'string' ? a.reason : '', http: a, ts: Date.parse(a.answered_at) || 0 });
+        }
+      }
+      return { parents, replies };
+    },
+    verify(reply, { g = null, c = null } = {}) {
+      const a = reply && reply.http;
+      if (!a || !g || !c || !g.id || !g.class || !g.nonce || !g.q) return null;
+      if (typeof a.key_id !== 'string' || typeof a.signature !== 'string' || typeof a.answer !== 'string' || typeof a.answered_at !== 'string') return null;
+      if (a.reason != null && typeof a.reason !== 'string') return null;
+      const owner = c.owner_keys.find((k) => k.id === a.key_id);
+      const k = owner || c.client_keys.find((x) => x.id === a.key_id);
+      if (!k || !B64URL_RE.test(a.signature)) return null;
+      const sig = Buffer.from(a.signature, 'base64url');
+      if (sig.length !== 64) return null;
+      const bytes = Buffer.from(JSON.stringify([g.id, g.nonce, g.class, g.q, a.answer, a.reason ?? '', a.answered_at]), 'utf8');
+      let ok = false;
+      try { ok = edVerify(null, bytes, k.key, sig); } catch { ok = false; }
+      return ok ? { user: k.id, proof: `signature:${k.id}`, keyRole: owner ? 'owner' : 'client' } : null;
+    },
+    async receipt(c, mid, text) { const id = mid.slice(mid.indexOf('/') + 1); await httpCall(c, 'POST', `/gates/${id}/receipt`, { id, kind: 'receipt', text }); },
+  },
 };
+async function httpCall(c, method, p, body = null) {
+  if (!c.token) throw new Error(`http: ${c.token_env} is not set`);
+  if (!c.base) throw new Error(`http: ${c.url_env} ${c.urlSet ? 'must be one https:// URL' : 'is not set'}`);
+  let res;
+  try {
+    res = await c.fetch(`${c.base}${p}`, { method, headers: { authorization: `Bearer ${c.token}`, ...(body ? { 'content-type': 'application/json; charset=utf-8' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(10000) });
+  } catch { throw new Error(`http ${method} ${p.replace(/G-[^/]+/, '<id>')}: unreachable`); }
+  if (!res.ok) throw new Error(`http ${method} ${p.replace(/G-[^/]+/, '<id>')}: HTTP ${res.status}`);
+  if (method !== 'GET') return null;
+  try { return await res.json(); } catch { throw new Error(`http GET ${p.replace(/G-[^/]+/, '<id>')}: non-JSON reply`); }
+}
 
 // ── the message ────────────────────────────────────────────────────────────
 export function machineLine(text) {
@@ -398,19 +616,43 @@ export function machineLine(text) {
   const m = lines.length ? lines[lines.length - 1].match(MACHINE_RE) : null;
   return m ? { id: m[1], cls: m[2], nonce: m[3], q16: m[4] } : null;
 }
-export function gateMessage({ project, id, cls, nonce, what, does, yes, no, link, client }) {
+export function gateMessage({ project, id, cls, nonce, what, does, yes, no, link, client, unit = null }) {
   const ownerOnly = OWNER_ONLY.includes(cls);
   const l1 = `🛑 ${client ? 'Your project' : project} needs your OK: ${stripDot(what)}.`;
   const l2 = `What it does: ${stripDot(does || what)}.`;
   const l3 = `If you say yes: ${ownerOnly ? `I will wait for you to fire it where it lives${link ? ` (${link})` : ''} — I never do it myself.` : stripDot(yes || 'I go ahead with it') + '.'}`;
   const l4 = `If you say no: ${stripDot(no || 'I leave it and ask you what to change')}.`;
-  const question = [l1, l2, l3, l4].join('\n');
+  // M3: the unit a `yes` launches is part of the hashed question, so the snapshot takes it
+  // (and `what`) from what the owner saw — never from the child-writable row.
+  const qLines = [l1, l2, l3, l4, ...(unit ? [`${UNIT_PREFIX}${unit}`] : [])];
+  const question = qLines.join('\n');
   const q = sha(question);
-  const text = [l1, l2, l3, l4, 'Reply:  yes   |   no <reason>   |   hold',
+  const text = [...qLines, 'Reply:  yes   |   no <reason>   |   hold',
     `${client ? 'This question' : `Gate ${id}`} expires in 72h, then I ask again; I never act on silence.`,
     `Gate ${id} · ${cls} · ${nonce} · q=${q.slice(0, 16)}`].join('\n');
   return { text, question, q };
 }
+
+const UNIT_PREFIX = 'On yes the runner starts: ';
+// The verified question → { what, unit } (what the owner saw; stripDot form).
+export function questionFields(question) {
+  const lines = String(question || '').split('\n');
+  const m = (lines[0] || '').match(/needs your OK: ([\s\S]*)\.$/);
+  const u = lines.find((l) => l.startsWith(UNIT_PREFIX));
+  const unit = u ? u.slice(UNIT_PREFIX.length) : null;
+  return { what: m ? m[1] : null, unit: unit && UNIT_RE.test(unit) ? unit : null, badUnit: !!u && !(unit && UNIT_RE.test(unit)) };
+}
+// The row agrees with the verified question (both in stripDot form), or it names why not.
+function rowDisagrees(row, f) {
+  if (!row) return null;
+  if (f.what == null || f.badUnit) return 'its question carries no readable what / unit';
+  if (stripDot(oneLine(row.what || '')) !== f.what) return 'the row\'s what differs from the question the owner saw';
+  if ((row.unit || '') !== (f.unit || '')) return 'the row\'s unit differs from the question the owner saw';
+  return null;
+}
+export const machineOf = (g) => `Gate ${g.id} · ${g.class} · ${g.nonce} · q=${String(g.q || '').slice(0, 16)}`;
+// A receipt edit keeps the machine line LAST (ckpt-s4 advisory): boundOk re-reads it.
+const withMachine = (g, text) => (g && g.class && g.nonce && g.q ? `${text}\n${machineOf(g)}` : text);
 
 function parseArgs(argv) {
   const o = { _: [] };
@@ -437,6 +679,9 @@ export async function open(opts, deps = {}) {
   if (opts.unit != null && !UNIT_RE.test(opts.unit)) throw new GateError(1, '--unit must be one /agentic-workflow:<command> [args] slash command');
   if (opts.link != null && !/^https:\/\/[^\s"|]+$/.test(opts.link)) throw new GateError(1, '--link must be one https URL');
   const { cfg, ap } = loadApprover(cwd);
+  const type = opts.type || TYPE_OF[cls];
+  // AC-37: an L2 lift is a validation error — nothing written (no row, no outbox).
+  const { answerer } = resolveAnswerer(type, cls, readPolicy(cwd));
   const chans = bindChannels(ap, { env, baseUrl, fetchImpl });
   const targets = chans.filter((c) => c.route === ap.route);
   const owners = chans.filter((c) => c.route === 'owner');
@@ -444,22 +689,23 @@ export async function open(opts, deps = {}) {
   const t = now();
   const id = `G-${slug(cfg.project)}-${randomBytes(4).toString('hex')}`;
   const nonce = randomBytes(16).toString('hex');
-  const type = opts.type || TYPE_OF[cls];
-  const msg = gateMessage({ project: cfg.project, id, cls, nonce, what, does: oneLine(opts.does), yes: oneLine(opts.yes), no: oneLine(opts.no), link: opts.link, client: ap.route === 'client' });
+  const msg = gateMessage({ project: cfg.project, id, cls, nonce, what, does: oneLine(opts.does), yes: oneLine(opts.yes), no: oneLine(opts.no), link: opts.link, client: ap.route === 'client', unit: opts.unit || null });
   // The row BEFORE any send (§12 rule 3): a send that throws leaves the row.
-  appendRow(cwd, rowLine({ id, class: cls, type, state: 'open', asked: utcSec(t), route: ap.route, nonce, msgs: [], unit: opts.unit || '', what }));
+  appendRow(cwd, rowLine({ id, class: cls, type, state: 'open', asked: utcSec(t), route: ap.route, nonce, msgs: [], unit: opts.unit || '', what, answerer }));
   const sd = stateDir(cwd);
   if (!targets.length) {
     outboxAdd(sd, { id, channel: null, kind: 'gate', text: msg.text, question: msg.question }, t);
-    return { code: 0, id, sent: [], line: `gate ${id} open — no channel configured — this gate waits; run /agentic-workflow:connect approver` };
+    return { code: 0, id, sent: [], answerer, line: `gate ${id} open — no channel configured — this gate waits; run /agentic-workflow:connect approver` };
   }
   for (const c of targets) outboxAdd(sd, { id, channel: c.name, kind: 'gate', text: msg.text, question: msg.question }, t);
   if (ap.route === 'client') for (const c of owners) outboxAdd(sd, { id, channel: c.name, kind: 'owner-copy', text: `🧵 ${cfg.project}: gate ${id} went to the client — ${what}.` }, t);
   const ctx = { cwd, sd, cfg, ap, chans, now, env, snapshot: false, errors: [] };
-  const sent = await flush(ctx, { only: id });
+  // An http gate is posted ONLY by poll (G1): the snapshot is then what was posted.
+  const sent = await flush(ctx, { only: id, skipKinds: ['http'] });
   if (sent.length) rewriteRows(cwd, (r) => (r.id === id ? rowLine({ ...r, class: cls, type, state: 'open', msgs: sent.filter((s) => s.kind === 'gate').map((s) => s.ref) }) : null));
   const down = ctx.errors.length ? ` (not sent yet: ${ctx.errors.join('; ')} — poll retries from the outbox)` : '';
-  return { code: 0, id, sent: sent.map((s) => s.ref), line: redact(`gate ${id} open — asked on ${sent.filter((s) => s.kind === 'gate').length}/${targets.length} channel(s)${down}. Record the id in the ledger and END the round.`, env) };
+  const later = targets.filter((c) => c.kind === 'http').length;
+  return { code: 0, id, sent: sent.map((s) => s.ref), answerer, line: redact(`gate ${id} open — asked on ${sent.filter((s) => s.kind === 'gate').length}/${targets.length} channel(s)${later ? ` (${later} http channel(s): the next poll posts it)` : ''}${down}. Record the id in the ledger and END the round.`, env) };
 }
 
 // ── flush (in seq order; nothing after a failed line on the same channel) ──
@@ -469,7 +715,7 @@ function gateMsgOn(ctx, id, channelName) {
   const fromRow = (readRows(ctx.cwd).find((r) => r.id === id) || { msgs: [] }).msgs;
   return [...((g && g.msgs) || []), ...fromRow].find((m) => refChannel(m) === channelName) || null;
 }
-async function flush(ctx, { only = null } = {}) {
+async function flush(ctx, { only = null, skipKinds = [] } = {}) {
   const t = ctx.now();
   const sent = [];
   const down = new Set();
@@ -477,7 +723,7 @@ async function flush(ctx, { only = null } = {}) {
     if (l.sent_at || (only && l.id !== only)) continue;
     if (l.channel == null) { // a gate opened with no channel: sent once a route channel exists
       const targets = ctx.chans.filter((c) => c.route === ctx.ap.route);
-      if (l.kind !== 'gate' || !targets.length) continue;
+      if (l.kind !== 'gate' || !targets.length || skipKinds.length) continue;
       for (const c of targets) {
         const nl = outboxAdd(ctx.sd, { id: l.id, channel: c.name, kind: 'gate', text: l.text, question: l.question }, Date.parse(l.at) || t);
         const r = await sendLine(ctx, nl, c, down, t);
@@ -487,7 +733,7 @@ async function flush(ctx, { only = null } = {}) {
       continue;
     }
     const c = ctx.chans.find((x) => x.name === l.channel);
-    if (!c || down.has(c.name)) continue;
+    if (!c || down.has(c.name) || skipKinds.includes(c.kind)) continue;
     const r = await sendLine(ctx, l, c, down, t);
     if (r) sent.push(r);
   }
@@ -502,7 +748,7 @@ async function sendLine(ctx, l, c, down, t) {
     if (ref) thread = refMid(ref).split('/')[1];
   }
   let mid;
-  try { mid = await c.impl.send(c, text, { thread, gateId: l.kind === 'gate' ? l.id : null }); } catch (e) {
+  try { mid = await c.impl.send(c, text, { thread, gateId: l.kind === 'gate' ? l.id : null, kind: l.kind, id: l.id, question: l.question, ctx }); } catch (e) {
     down.add(c.name);
     ctx.errors.push(redact(e.message, ctx.env));
     return null;
@@ -513,8 +759,11 @@ async function sendLine(ctx, l, c, down, t) {
   return { id: l.id, kind: l.kind, ref };
 }
 const rowFor = (ctx, id) => readRows(ctx.cwd).find((r) => r.id === id) || null;
-const snapUnit = (row) => (row && UNIT_RE.test(row.unit || '') ? row.unit : null);
 const snapType = (row, cls) => (row && TYPES.includes(row.type) ? row.type : TYPE_OF[cls] || 'other');
+// The answerer note, from the owner-written (protected) policy at snapshot time; never the row.
+function answererFor(ctx, type, cls) {
+  try { return resolveAnswerer(type, cls, readPolicy(ctx.cwd)).answerer; } catch { return 'owner'; }
+}
 function voidGate(ctx, id, why) {
   appendEvent(ctx.sd, { event: 'void', id, at: utcSec(ctx.now()), why });
   alert(ctx.sd, `🛑 ${ctx.cfg.project}: gate ${id} can never be answered (${why}) — the round opens a new gate.`, ctx.now(), ctx.env);
@@ -530,31 +779,43 @@ function snapshotSent(ctx, l, ref) {
     return;
   }
   const row = rowFor(ctx, l.id);
-  if (!g) { appendEvent(ctx.sd, { event: 'opened', id: l.id, at: utcSec(ctx.now()), class: ml.cls, type: snapType(row, ml.cls), nonce: ml.nonce, q, msgs: [ref], unit: snapUnit(row), what: row ? row.what : null, route: ctx.ap.route, asked: row ? row.asked : null }); return; }
+  const f = questionFields(l.question);
+  if (!g || g.class == null) {
+    const why = rowDisagrees(row, f);
+    if (why) { if (!g || g.state === 'open') voidGate(ctx, l.id, why); return; }
+  }
+  if (!g) {
+    const type = snapType(row, ml.cls);
+    appendEvent(ctx.sd, { event: 'opened', id: l.id, at: utcSec(ctx.now()), class: ml.cls, type, answerer: answererFor(ctx, type, ml.cls), nonce: ml.nonce, q, msgs: [ref], unit: f.unit, what: f.what, route: ctx.ap.route, asked: row ? row.asked : null });
+    return;
+  }
   if (g.state !== 'open' && g.state !== 'hold') return;
   if ((g.class && g.class !== ml.cls) || (g.nonce && g.nonce !== ml.nonce) || (g.q && g.q !== q)) {
     alertOnce(ctx.sd, `outbox line for ${l.id} disagrees`, `⚠️ ${ctx.cfg.project}: an outbox line for gate ${l.id} disagrees with its snapshot — the message ${ref} answers nothing.`, ctx.now(), ctx.env);
     return;
   }
-  appendEvent(ctx.sd, { event: 'opened', id: l.id, at: utcSec(ctx.now()), class: ml.cls, nonce: ml.nonce, q, msgs: [ref] });
+  appendEvent(ctx.sd, { event: 'opened', id: l.id, at: utcSec(ctx.now()), class: ml.cls, nonce: ml.nonce, q, msgs: [ref], ...(g.class == null ? { what: f.what, unit: f.unit } : {}) });
 }
 
 // ── first sight: the row is a pointer; the snapshot comes from the bot's message ──
-function qFromOutbox(sd, ref) {
+function questionFromOutbox(sd, ref) {
   const l = readOutbox(sd).find((x) => x.kind === 'gate' && x.message_id === ref && typeof x.question === 'string');
-  return l ? sha(l.question) : null;
+  return l ? l.question : null;
 }
 async function firstSight(ctx) {
   const { gates, usedMsgs } = project(readStore(ctx.sd));
   for (const row of readRows(ctx.cwd)) {
     if (!ID_RE.test(row.id) || gates.has(row.id)) continue;
     if (!CLASSES.includes(row.class)) { voidGate(ctx, row.id, `unknown class ${oneLine(row.class, 24)}`); continue; }
-    const base = { event: 'opened', id: row.id, at: utcSec(ctx.now()), type: snapType(row, row.class), unit: snapUnit(row), what: row.what || null, route: ctx.ap.route, asked: row.asked || null };
+    const type = snapType(row, row.class);
+    // what / unit stay null until a bound message's question fills them (M3): never the row's.
+    const base = { event: 'opened', id: row.id, at: utcSec(ctx.now()), type, answerer: answererFor(ctx, type, row.class), unit: null, what: null, route: ctx.ap.route, asked: row.asked || null };
     if (!row.msgs.length) { appendEvent(ctx.sd, { ...base, class: null, nonce: null, q: null, msgs: [] }); continue; }
     const taken = row.msgs.find((m) => usedMsgs.has(m) && usedMsgs.get(m) !== row.id);
     if (taken) { voidGate(ctx, row.id, `message ${taken} is already gate ${usedMsgs.get(taken)}'s`); continue; }
     // Every message the row points at: a Slack one is read back and must carry the line
-    // (one bad → the gate is void); a Telegram one is pinned (no fetch-by-id exists).
+    // (one bad → the gate is void); a Telegram one is pinned (no fetch-by-id exists); an
+    // http one is never bound from a row (poll posts it and snapshots what it posted).
     const pinned = [];
     let bound = null;
     let why = null;
@@ -562,6 +823,7 @@ async function firstSight(ctx) {
     for (const ref of row.msgs) {
       const c = ctx.chans.find((x) => x.name === refChannel(ref));
       if (!c) { later = true; break; } // no such channel configured (yet): the row keeps blocking
+      if (c.kind === 'http') { why = 'an http gate is bound only when poll posts it'; break; }
       if (c.kind === 'telegram') { pinned.push(ref); continue; }
       let parent;
       try { parent = (await c.impl.fetchReplies(c, [refMid(ref)], ctx)).parents.get(refMid(ref)); } catch (e) { ctx.errors.push(redact(e.message, ctx.env)); later = true; break; }
@@ -571,9 +833,11 @@ async function firstSight(ctx) {
       bound = bound || v;
       pinned.push(ref);
     }
+    const f = bound ? questionFields(bound.question) : null;
+    if (!why && f) why = rowDisagrees(row, f);
     if (why) { voidGate(ctx, row.id, why); continue; }
     if (later) continue;
-    appendEvent(ctx.sd, { ...base, class: bound ? bound.ml.cls : null, nonce: bound ? bound.ml.nonce : null, q: bound ? bound.q : null, msgs: pinned });
+    appendEvent(ctx.sd, { ...base, class: bound ? bound.ml.cls : null, nonce: bound ? bound.ml.nonce : null, q: bound ? bound.q : null, msgs: pinned, what: f ? f.what : null, unit: f ? f.unit : null });
   }
 }
 // At first sight (or a Telegram gate's first update): bot-authored, machine line for this
@@ -584,11 +848,15 @@ function judgeBinding(ctx, row, ref, parent) {
   if (!ml || ml.id !== row.id) return { why: 'its message carries no machine line for this gate' };
   if (!CLASSES.includes(ml.cls)) return { why: 'its machine line names no known class' };
   if (ml.cls !== row.class) return { why: `the row says ${oneLine(row.class, 24)} but the message says ${ml.cls}` };
-  const q = qFromOutbox(ctx.sd, ref);
+  const question = questionFromOutbox(ctx.sd, ref);
+  const q = question == null ? null : sha(question);
   if (!q || !q.startsWith(ml.q16)) return { why: 'the question hash does not match what was sent' };
-  return { ml, q };
+  return { ml, q, question };
 }
-const boundOk = (g, mid, ref, parent) => {
+// A gate message still carries its snapshot. An http answer binds by its signature over
+// the snapshot's id / nonce / class / q instead (the server's copy is never trusted).
+const boundOk = (g, mid, ref, parent, c = null) => {
+  if (c && c.impl.selfBound) return !!(g.msgs.includes(ref) && g.class && g.nonce && g.q);
   const ml = parent && parent.bot ? machineLine(parent.text) : null;
   return !!(ml && g.msgs.includes(ref) && ml.id === g.id && ml.nonce === g.nonce && ml.cls === g.class && g.q && g.q.startsWith(ml.q16));
 };
@@ -605,10 +873,16 @@ export function parseAnswer(text) {
 const answerWord = (cls, kind) => (kind === 'yes' ? (OWNER_ONLY.includes(cls) ? 'acknowledged' : 'yes') : 'no');
 function roleOf(ap, g, v) {
   if (!v) return null;
+  // An http key: its role is the list that verified it (owner_keys / client_keys) — never owner_ids.
+  if (v.keyRole) {
+    if (v.keyRole === 'owner') return 'owner';
+    return v.keyRole === 'client' && ap.client_may.includes(g.class) && CLIENT_DELEGABLE.includes(g.class) ? 'client' : null;
+  }
   if (ap.owner_ids.includes(v.user)) return 'owner';
   if (ap.client_ids.includes(v.user) && ap.client_may.includes(g.class) && CLIENT_DELEGABLE.includes(g.class)) return 'client';
   return null;
 }
+const sourceRefOf = (c, reply, v) => (c.kind === 'http' ? `http:${v.user}` : `${c.kind}:${reply.answer || reply.data != null ? reply.mid : reply.reply_id}`);
 // The ONLY writer of an `answered` event. No proof → refused.
 function record(ctx, g, a) {
   if (!a || !a.proof) throw new Error('record refuses a call without a channel proof');
@@ -620,20 +894,37 @@ function record(ctx, g, a) {
   return ev;
 }
 function answerFrom(reply, g) {
-  if (reply.answer) return { kind: reply.answer, reason: '' };
+  if (reply.answer) return { kind: reply.answer, reason: reply.reason ? oneLine(reply.reason, 300) : '' };
   if (reply.data != null) { const m = String(reply.data).match(/^(yes|no|hold):(.+)$/); return m && m[2] === g.id ? { kind: m[1], reason: '' } : null; }
   return parseAnswer(reply.text);
 }
-async function judge(ctx, g, reply, c) {
-  const v = c.impl.verify(reply);
+const consumed = (g, r) => (g.held && g.held.reply_id === r.reply_id) || (g.answered && g.answered.reply_id === r.reply_id);
+// M6 (ckpt-s4 advisory): a Slack reaction carries no time. Within one poll, a `hold` or
+// `no` text from the same approver beats a ✅ — and a ✅ present when a hold was recorded
+// never counts afterwards (the held event lists it), so a later poll cannot flip it to yes.
+function supersededYes(g, reply, batch) {
+  if (!reply.untimed) return false;
+  const a = answerFrom(reply, g);
+  if (!a || a.kind !== 'yes') return false;
+  if (g.held && Array.isArray(g.held.superseded) && g.held.superseded.includes(reply.reply_id)) return true;
+  const heldR = g.held ? batch.find((r) => r.reply_id === g.held.reply_id) : null;
+  const heldTs = heldR ? heldR.ts : 0;
+  return batch.some((r) => {
+    if (r === reply || r.untimed || r.user !== reply.user || r.mid !== reply.mid || consumed(g, r) || r.ts <= heldTs) return false;
+    const k = answerFrom(r, g);
+    return !!k && (k.kind === 'hold' || k.kind === 'no');
+  });
+}
+async function judge(ctx, g, reply, c, batch = []) {
+  const v = c.impl.verify(reply, { g, c });
   const role = roleOf(ctx.ap, g, v);
   const t = ctx.now();
   if (!role) {
-    const who = v ? v.user : 'unknown (no proof)';
+    const who = v ? v.user : (c.kind === 'http' && reply.user ? `key ${oneLine(reply.user, 64)} (no valid signature)` : 'unknown (no proof)');
     alertOnce(ctx.sd, `ignored reply from unlisted user ${who} on gate ${g.id}`, `⚠️ ${ctx.cfg.project}: ignored reply from unlisted user ${who} on gate ${g.id}.`, t, ctx.env);
     return;
   }
-  if ((g.held && g.held.reply_id === reply.reply_id) || (g.answered && g.answered.reply_id === reply.reply_id)) return;
+  if (consumed(g, reply)) return;
   const a = answerFrom(reply, g);
   const ch = c.name;
   if (g.state === 'answered') {
@@ -649,10 +940,12 @@ async function judge(ctx, g, reply, c) {
     outboxOnce(ctx.sd, { id: g.id, channel: ch, kind: 'receipt', text: `I did not understand "${oneLine(reply.text, 60)}". Reply exactly: yes, no <reason>, or hold. (Gate ${g.id} is still open.)` }, t);
     return;
   }
-  const sourceRef = `${c.kind}:${reply.answer || reply.data != null ? reply.mid : reply.reply_id}`;
+  if (supersededYes(g, reply, batch)) return;
+  const sourceRef = sourceRefOf(c, reply, v);
   if (a.kind === 'hold') {
     if (g.state !== 'open') return;
-    const ev = { event: 'held', id: g.id, at: utcSec(t), user: v.user, source: `${role} via ${sourceRef}`, proof: v.proof, channel: ch, reply_id: reply.reply_id };
+    const superseded = batch.filter((r) => r.untimed && r.user === reply.user && r.mid === reply.mid && (answerFrom(r, g) || {}).kind === 'yes').map((r) => r.reply_id);
+    const ev = { event: 'held', id: g.id, at: utcSec(t), user: v.user, source: `${role} via ${sourceRef}`, proof: v.proof, channel: ch, reply_id: reply.reply_id, ...(superseded.length ? { superseded } : {}) };
     appendEvent(ctx.sd, ev);
     g.state = 'hold';
     g.held = ev;
@@ -663,8 +956,9 @@ async function judge(ctx, g, reply, c) {
   ctx.recorded.push(ev);
   const said = ev.answer === 'acknowledged' ? `acknowledged (a ${g.class} gate: fire it yourself where it lives — the agent never does)` : ev.answer;
   const receipt = `🧵 Gate ${g.id} answered: ${said} by ${v.user} at ${utcMin(t)}Z (${c.kind}). Recorded in the ledger.`;
-  outboxOnce(ctx.sd, { id: g.id, channel: ch, kind: 'receipt', text: receipt }, t);
-  try { await c.impl.receipt(c, reply.mid, `${receipt}\n${g.what ? `(${oneLine(g.what)})` : ''}`.trim()); } catch (e) { ctx.errors.push(redact(e.message, ctx.env)); }
+  // The first valid answer consumes the nonce; every channel the gate went out on gets the receipt.
+  for (const gc of new Set([ch, ...g.msgs.map(refChannel)])) outboxOnce(ctx.sd, { id: g.id, channel: gc, kind: 'receipt', text: receipt }, t);
+  if (c.impl.edits !== false) try { await c.impl.receipt(c, reply.mid, withMachine(g, `${receipt}\n${g.what ? `(${oneLine(g.what)})` : ''}`.trim())); } catch (e) { ctx.errors.push(redact(e.message, ctx.env)); }
   if (role === 'client') {
     for (const oc of ctx.chans.filter((x) => x.route === 'owner')) outboxAdd(ctx.sd, { id: g.id, channel: oc.name, kind: 'owner-copy', text: `🧵 ${ctx.cfg.project}: client answered ${ev.answer} to ${oneLine(g.what || g.class)} (${g.id}).` }, t);
   }
@@ -681,19 +975,25 @@ async function readReplies(ctx) {
     const refs = mine.flatMap((g) => g.msgs.filter((m) => refChannel(m) === c.name));
     let got;
     try { got = await c.impl.fetchReplies(c, refs.map(refMid), ctx); } catch (e) { ctx.errors.push(redact(e.message, ctx.env)); continue; }
-    for (const reply of got.replies.sort((a, b) => a.ts - b.ts)) {
-      const ref = `${c.name.split(':')[0]}:${reply.mid}`;
+    const batch = got.replies.sort((a, b) => a.ts - b.ts);
+    for (const reply of batch) {
+      const ref = `${c.kind}:${reply.mid}`;
       const g = mine.find((x) => x.msgs.includes(ref));
       if (!g) continue;
       const parent = got.parents.get(reply.mid);
       if (g.class == null) { // a Telegram gate's first update fills the snapshot, then is judged
-        const v = judgeBinding(ctx, rowFor(ctx, g.id) || { id: g.id, class: null }, ref, parent);
-        if (v.why) { voidGate(ctx, g.id, v.why); g.state = 'void'; continue; }
-        appendEvent(ctx.sd, { event: 'opened', id: g.id, at: utcSec(ctx.now()), class: v.ml.cls, nonce: v.ml.nonce, q: v.q, msgs: [ref] });
-        Object.assign(g, { class: v.ml.cls, nonce: v.ml.nonce, q: v.q });
+        if (c.kind !== 'telegram') continue;
+        const row = rowFor(ctx, g.id);
+        const v = judgeBinding(ctx, row || { id: g.id, class: null }, ref, parent);
+        const f = v.why ? null : questionFields(v.question);
+        const why = v.why || rowDisagrees(row, f);
+        if (why) { voidGate(ctx, g.id, why); g.state = 'void'; continue; }
+        appendEvent(ctx.sd, { event: 'opened', id: g.id, at: utcSec(ctx.now()), class: v.ml.cls, nonce: v.ml.nonce, q: v.q, msgs: [ref], what: f.what, unit: f.unit });
+        Object.assign(g, { class: v.ml.cls, nonce: v.ml.nonce, q: v.q, what: g.what ?? f.what, unit: g.unit ?? f.unit });
       }
-      if (!boundOk(g, reply.mid, ref, parent)) continue;
-      await judge(ctx, g, reply, c);
+      if (g.state === 'void') continue;
+      if (!boundOk(g, reply.mid, ref, parent, c)) continue;
+      await judge(ctx, g, reply, c, batch);
     }
   }
 }
@@ -713,7 +1013,7 @@ async function ttlPass(ctx) {
         outboxOnce(ctx.sd, { id: g.id, channel: ch, kind: 'receipt', text }, t);
         const c = ctx.chans.find((x) => x.name === ch);
         const ref = g.msgs.find((m) => refChannel(m) === ch);
-        if (c && ref) { try { await c.impl.receipt(c, refMid(ref), text); } catch (e) { ctx.errors.push(redact(e.message, ctx.env)); } }
+        if (c && ref && c.impl.edits !== false) { try { await c.impl.receipt(c, refMid(ref), withMachine(g, text)); } catch (e) { ctx.errors.push(redact(e.message, ctx.env)); } }
       }
       continue;
     }
@@ -735,7 +1035,8 @@ function project2rows(ctx) {
     return rowLine({
       id: r.id, class: g.class || r.class, type: g.type || r.type, state: g.state, asked: r.asked || g.asked || g.at, route: g.route || r.route,
       answer: a ? a.answer : null, source: a ? a.source : (g.held ? g.held.source : null), proof: a ? a.proof : (g.held ? g.held.proof : null),
-      nonce: g.nonce || r.nonce, msgs: g.msgs.length ? g.msgs : r.msgs, predicted: null, predictor: null, unit: g.unit || '', what: g.what || r.what,
+      nonce: g.nonce || r.nonce, msgs: g.msgs.length ? g.msgs : r.msgs, ...predOk(r.predicted, r.predictor), unit: g.class == null ? (r.unit || '') : (g.unit || ''), what: g.what || r.what,
+      answerer: g.answerer,
     });
   });
   const lp = logPath(ctx.cwd);
@@ -748,10 +1049,15 @@ function project2rows(ctx) {
     const m = l.match(/^\| \d{4}-\d{2}-\d{2} \| Gate (G-[a-z0-9-]+-[0-9a-f]{8}) \(/);
     return !m || !gates.get(m[1]) || gates.get(m[1]).state === 'answered'; // a voided answer loses its row
   });
+  const rowsNow = new Map(readRows(ctx.cwd).map((r) => [r.id, r]));
   for (const g of answered) {
     const a = g.answered;
+    // The prediction is copied once, when the answer lands; a later row edit never moves it.
+    const old = lines.find((l) => l.includes(mark(g.id)));
+    const om = old && old.match(/ · predicted=([^ ]+) · predictor=([^ ]+) · /);
+    const pr = om ? predOk(om[1], om[2]) : predOk((rowsNow.get(g.id) || {}).predicted, (rowsNow.get(g.id) || {}).predictor);
     const row = `| ${a.at.slice(0, 10)} ${mark(g.id)}${g.class}) answered ${a.answer}: ${oneLine(g.what || '')} | yes / no <reason> / hold | ${oneLine(a.reason || '-')}`
-      + ` · type=${g.type || TYPE_OF[g.class]} · answerer=owner · source=${a.source} · proof=${a.proof} · nonce=${g.nonce} · predicted=- · predictor=- · user=${a.user} · msg=${g.msgs.join(',')} · at=${a.at}`
+      + ` · type=${g.type || TYPE_OF[g.class]} · answerer=${answererText(g.answerer)} · source=${a.source} · proof=${a.proof} · nonce=${g.nonce} · predicted=${pr.predicted || '-'} · predictor=${pr.predictor || '-'} · user=${a.user} · msg=${g.msgs.join(',')} · at=${a.at}`
       + ` | ${a.answer === 'acknowledged' ? 'nothing was fired by the agent; the owner fires or skips it' : 'open a new gate with the opposite ask'} | decided |`;
     const i = lines.findIndex((l) => l.includes(mark(g.id)));
     if (i >= 0) { if (lines[i] !== row) lines[i] = row; continue; }
@@ -781,12 +1087,15 @@ export async function poll(deps = {}) {
   const ctx = { cwd, sd, cfg, ap, chans: bindChannels(ap, { env, baseUrl, fetchImpl }), now, env, snapshot: true, errors: [], recorded: [], tgMax: null };
   try {
     if (!ttlOnly) {
-      await flush(ctx);
+      // First sight BEFORE the flush: a row's Slack / Telegram messages are bound first, then
+      // poll posts any http copy and snapshots what it posted onto the same gate.
       await firstSight(ctx);
+      await flush(ctx);
       await readReplies(ctx);
       if (ctx.tgMax != null) write0600(offsetPath(sd), `${ctx.tgMax + 1}\n`); // only after the store holds the answers
     }
     await ttlPass(ctx);
+    deliverAlerts(ctx);
     await flush(ctx);
     project2rows(ctx);
   } finally { release(); }
@@ -859,6 +1168,9 @@ async function verifyLine(ctx, e, gates, fetchOn) {
       const c = chanOf(ref);
       if (!c) return { why: `no configured channel for ${ref}` };
       if (c.kind === 'telegram') return { why: 'a Telegram message cannot be re-read', telegram: true };
+      // poll never runs inside a round and an http snapshot is what poll posted: one after the
+      // baseline cannot be re-read from a server that is never trusted to say what was asked.
+      if (c.kind === 'http') return { why: 'an http snapshot cannot be re-read (the server is not trusted)' };
       const got = await fetchOn(c, refMid(ref));
       if (got.error) return { why: `channel: ${got.error}` };
       const ml = machineLine(got.parents.get(refMid(ref)) && got.parents.get(refMid(ref)).bot ? got.parents.get(refMid(ref)).text : '');
@@ -881,19 +1193,110 @@ async function verifyLine(ctx, e, gates, fetchOn) {
   if (!c || !ref) return { why: `no configured channel ${oneLine(ch, 40)} for this gate` };
   const got = await fetchOn(c, refMid(ref));
   if (got.error) return { why: `channel: ${got.error}` };
-  if (!boundOk(g, refMid(ref), ref, got.parents.get(refMid(ref)))) return { why: 'the gate message no longer carries its snapshot' };
+  if (!boundOk(g, refMid(ref), ref, got.parents.get(refMid(ref)), c)) return { why: 'the gate message no longer carries its snapshot' };
   const reply = got.replies.find((r) => r.reply_id === ev.reply_id);
   if (!reply) return { why: 'no such reply on the channel' };
-  const v = c.impl.verify(reply);
+  const v = c.impl.verify(reply, { g, c });
   const role = roleOf(ctx.ap, g, v);
-  if (!v || v.user !== ev.user || !role || ev.source !== `${role} via ${c.kind}:${reply.answer ? reply.mid : reply.reply_id}`) return { why: 'the sender is not an allowed approver' };
+  if (!v || v.user !== ev.user || !role || ev.source !== `${role} via ${sourceRefOf(c, reply, v)}`) return { why: 'the sender is not an allowed approver' };
   const a = answerFrom(reply, g);
   if (!a) return { why: 'the reply is not an answer' };
   if (ev.event === 'held' ? a.kind !== 'hold' : (a.kind === 'hold' || ev.answer !== answerWord(g.class, a.kind))) return { why: 'the reply says something else' };
   return null;
 }
 
+// ── predict (AC-37): a shadow prediction on an OPEN gate's row; poll never reads it ──
+export function predict(cwd, id, { answer, by } = {}) {
+  if (!CHOICES.includes(answer)) throw new GateError(1, '--answer must be yes, no or hold');
+  if (!NAME_RE.test(String(by || ''))) throw new GateError(1, `--by must be a name matching ${NAME_RE.source}`);
+  const row = readRows(cwd).find((r) => r.id === id);
+  const g = gateView(cwd).gates.get(id);
+  if (!row) throw new GateError(2, `refused: unknown gate ${oneLine(id, 60)}`);
+  const state = g ? g.state : row.state;
+  if (state !== 'open' && state !== 'hold') throw new GateError(2, `refused: gate ${id} is ${state} — a prediction is written on an open gate only`);
+  rewriteRows(cwd, (r) => (r.id === id ? rowLine({ ...r, predicted: answer, predictor: by }) : null));
+  return `predict: ${id} predicted=${answer} predictor=${by} (shadow only — the owner's answer decides)`;
+}
+
+// ── expire --force <id> (AC-19): the owner withdraws an OPEN question — never a yes or a no ──
+export function expireForce(cwd, id, { now = Date.now } = {}) {
+  const l = roundHeld(cwd);
+  if (l) throw new GateError(40, `busy: round #${l.round} holds the lock — expire --force writes nothing while a round runs`);
+  const sd = stateDir(cwd);
+  if (existsSync(tamperedPath(sd))) throw new GateError(2, 'refused: TAMPERED — `runner.mjs resume` reviews the store first');
+  const g = project(readStore(sd)).gates.get(id);
+  if (!g) throw new GateError(2, `refused: unknown gate ${oneLine(id, 60)} (or not yet snapshotted by poll)`);
+  if (g.state !== 'open') throw new GateError(2, `refused: gate ${id} is ${g.state} — expire --force closes an open gate only`);
+  const t = now();
+  appendEvent(sd, { event: 'expired', id, at: utcSec(t), forced: true });
+  const text = `🛑 Gate ${id} was withdrawn by the owner. Nothing happened. A new gate asks again when the work needs it.`;
+  for (const ch of new Set(g.msgs.map(refChannel))) outboxOnce(sd, { id, channel: ch, kind: 'receipt', text }, t);
+  let cfg;
+  try { cfg = readConfig(cwd); } catch { cfg = { project: path.basename(cwd) }; }
+  project2rows({ cwd, sd, cfg, now, env: process.env });
+  return `expire --force: ${id} closed-expired (withdrawn; the next poll sends the receipt)`;
+}
+
+// ── approver --set (AC-23): the owner's shell line /connect approver prints when unattended ──
+export function approverSet(cwd, json) {
+  let a;
+  try { a = JSON.parse(String(json)); } catch (e) { throw new GateError(1, `--set needs the approver JSON (${oneLine(e.message, 60)})`); }
+  const file = path.join(cwd, '.claude/runner.json');
+  let cfg;
+  try { cfg = JSON.parse(readFileSync(file, 'utf8')); } catch { throw new GateError(1, '.claude/runner.json is missing or unreadable — bootstrap it first'); }
+  approverOf({ approver: a });
+  const w = ownerWrite(cwd, file, `${JSON.stringify({ ...cfg, approver: a }, null, 2)}\n`);
+  if (!w.ok) throw new GateError(40, w.reason);
+  return `approver: runner.json approver written (route ${a.route || 'owner'}, ${(a.channels || []).length} channel(s))`;
+}
+
+// ── alert delivery (AC-19): every complete `alert: ` line past alerts.sent, once ──
+const alertsSentPath = (sd) => path.join(sd, 'alerts.sent');
+function deliverAlerts(ctx) {
+  const buf = (() => { try { return readFileSync(path.join(ctx.sd, 'alerts.log')); } catch { return Buffer.alloc(0); } })();
+  let off = Number((readText(alertsSentPath(ctx.sd)) || '0').trim()) || 0;
+  if (off < 0 || off > buf.length) off = 0; // the log shrank or the offset is forged: start over (fail toward telling)
+  const end = buf.lastIndexOf(0x0a) + 1; // complete lines only
+  if (end <= off) return;
+  const owners = ctx.chans.filter((c) => c.route === 'owner' && c.impl.alerts !== false);
+  if (owners.length) {
+    for (const line of buf.subarray(off, end).toString('utf8').split('\n')) {
+      if (!line.startsWith('alert: ')) continue;
+      const text = redact(line, ctx.env).slice(0, 500);
+      for (const c of owners) outboxAdd(ctx.sd, { id: null, channel: c.name, kind: 'alert', text }, ctx.now());
+    }
+  } else return; // nowhere to deliver yet: keep the offset
+  write0600(alertsSentPath(ctx.sd), `${end}\n`);
+}
+
 // ── status ─────────────────────────────────────────────────────────────────
+// The read-only projection a wrapper lists (AC-39): one object per gate.
+export function statusJson(cwd, id = null) {
+  const sd = stateDir(cwd);
+  const v = gateView(cwd, sd);
+  const rows = readRows(cwd);
+  const ob = readOutbox(sd);
+  const one = (g) => {
+    const a = g.answered;
+    const qline = ob.find((l) => l.kind === 'gate' && l.id === g.id && typeof l.question === 'string' && g.q && sha(l.question) === g.q);
+    return { id: g.id, class: g.class ?? null, type: g.type ?? null, question: qline ? qline.question : null, choices: CHOICES, state: g.state,
+      answer: a ? a.answer : null, by: a ? a.user : (g.held ? g.held.user : null), source: a ? a.source : (g.held ? g.held.source : null),
+      proof: a ? a.proof : (g.held ? g.held.proof : null), time: (a || g.expired || g.held || {}).at || g.at || null, channel: a ? a.channel : (g.held ? g.held.channel : null) };
+  };
+  const unseen = (r) => ({ id: r.id, class: null, type: null, question: null, choices: CHOICES, state: 'unseen', answer: null, by: null, source: null, proof: null, time: null, channel: null });
+  let gates;
+  if (id) {
+    const g = v.gates.get(id);
+    const row = rows.find((r) => r.id === id);
+    if (!g && !row) throw new GateError(2, `refused: unknown gate ${oneLine(id, 60)}`);
+    gates = [g ? one(g) : unseen(row)];
+  } else {
+    const seen = new Set();
+    gates = [...v.gates.values()].map((g) => { seen.add(g.id); return one(g); });
+    for (const r of rows) if (!seen.has(r.id)) { seen.add(r.id); gates.push(unseen(r)); }
+  }
+  return { contract_version: CONTRACT_VERSION, gates };
+}
 export function statusLines(cwd, id = null, now = Date.now()) {
   const sd = stateDir(cwd);
   const v = gateView(cwd, sd);
@@ -916,15 +1319,35 @@ export function helpText() {
 export async function main(argv = process.argv.slice(2)) {
   if (!argv.length || argv[0] === '--help' || argv[0] === '-h' || argv[0] === 'help') { console.log(helpText()); return argv.length ? 0 : 1; }
   const verb = argv[0];
-  if (verb.startsWith('-')) throw new GateError(1, 'the verb comes first: gate.mjs open|poll|status|expire|reconcile …');
+  if (verb.startsWith('-')) throw new GateError(1, 'the verb comes first: gate.mjs open|poll|status|expire|predict|policy|approver|reconcile …');
   const o = parseArgs(argv.slice(1));
   const cwd = process.cwd();
   const say = (l) => console.log(redact(l));
+  const out = (obj, line) => { if (o.json) say(JSON.stringify(obj)); else say(line); };
   switch (verb) {
-    case 'open': { const r = await open({ class: o.class, what: o.what, does: o.does, yes: o.yes, no: o.no, type: o.type, unit: o.unit, link: o.link }, { cwd }); say(r.line); return r.code; }
-    case 'poll': { const r = await poll({ cwd }); say(r.line); return r.code; }
-    case 'expire': { if (o._.length || o.force) throw new GateError(1, 'expire takes no arguments here (the TTL pass); `expire --force <id>` is not built yet'); const r = await expire({ cwd }); say(r.line); return r.code; }
-    case 'status': { for (const l of statusLines(cwd, o._[0] || null)) say(l); return 0; }
+    case 'open': { const r = await open({ class: o.class, what: o.what, does: o.does, yes: o.yes, no: o.no, type: o.type, unit: o.unit, link: o.link }, { cwd }); out({ contract_version: CONTRACT_VERSION, code: r.code, id: r.id, sent: r.sent, answerer: r.answerer, line: r.line }, r.line); return r.code; }
+    case 'poll': { const r = await poll({ cwd }); out({ contract_version: CONTRACT_VERSION, code: r.code, recorded: r.recorded, errors: r.errors, line: r.line }, r.line); return r.code; }
+    case 'expire': {
+      if (o.force) { if (o._.length) throw new GateError(1, 'usage: expire --force <id>'); say(expireForce(cwd, o.force)); return 0; }
+      if (o._.length) throw new GateError(1, 'expire takes no arguments (the TTL pass); `expire --force <id>` withdraws one open gate');
+      const r = await expire({ cwd }); say(r.line); return r.code;
+    }
+    case 'status': { if (o.json) { say(JSON.stringify(statusJson(cwd, o._[0] || null))); return 0; } for (const l of statusLines(cwd, o._[0] || null)) say(l); return 0; }
+    case 'predict': { if (o._.length !== 1) throw new GateError(1, 'usage: predict <id> --answer <yes|no|hold> --by <name>'); say(predict(cwd, o._[0], { answer: o.answer, by: o.by })); return 0; }
+    case 'policy': {
+      if (o._[0] !== 'show' || o._.length !== 1) throw new GateError(1, 'usage: policy show [--json]');
+      if (o.json) say(JSON.stringify(policyShow(cwd))); else for (const l of policyLines(cwd)) say(l);
+      return 0;
+    }
+    case 'approver': {
+      if (o.set != null) { say(approverSet(cwd, o.set)); return 0; }
+      if (o._.length) throw new GateError(1, "usage: approver [--set '<approver JSON>']");
+      const { ap } = loadApprover(cwd);
+      say(JSON.stringify(readConfig(cwd).approver || {}));
+      for (const l of keyLines(cwd)) say(l);
+      void ap;
+      return 0;
+    }
     case 'reconcile': {
       const sd = stateDir(cwd);
       const t = readText(tamperedPath(sd));
@@ -937,7 +1360,7 @@ export async function main(argv = process.argv.slice(2)) {
       return 0;
     }
     default:
-      throw new GateError(1, `unknown verb ${oneLine(verb, 30)} — gate.mjs open|poll|status|expire|reconcile (there is no answer or record verb: only the owner's channel reply answers a gate)`);
+      throw new GateError(1, `unknown verb ${oneLine(verb, 30)} — gate.mjs open|poll|status|expire|predict|policy|approver|reconcile (there is no answer or record verb: only the owner's channel reply answers a gate)`);
   }
 }
 const isEntryPoint = () => {

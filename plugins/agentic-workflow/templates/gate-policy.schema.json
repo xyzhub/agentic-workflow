@@ -1,0 +1,58 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "agentic-workflow gate policy",
+  "description": "<project>/.claude/gate-policy.json — optional, committed, owner-written; in the runner's protected set (AC-42). Keys are gate types; no file or no entry for a type → the owner answers. answerer `rule` or `agent:<name>` is validated, shown (gate.mjs policy show) and recorded on the row as `owner (policy <x> not enabled in this version)` — v1 never auto-answers, every gate still goes to the owner. An entry naming a non-owner answerer can never apply to a merge, deploy, spend, publish, kill or scope gate: gate.mjs open refuses it (exit 1, nothing written). `limits` and `rules` are reserved and opaque: the tool stores and prints them and never reads inside; their shape is not part of contract version 1.",
+  "contract_version": 1,
+  "definitions": {
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "answerer"
+      ],
+      "properties": {
+        "answerer": {
+          "type": "string",
+          "pattern": "^(owner|rule|agent:[a-z0-9][a-z0-9-]{0,39})$"
+        },
+        "limits": {
+          "description": "Reserved and opaque in contract version 1.",
+          "type": "object"
+        },
+        "rules": {
+          "description": "Reserved and opaque in contract version 1.",
+          "type": "array"
+        }
+      }
+    }
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "$comment": {
+      "type": "string"
+    },
+    "direction": {
+      "$ref": "#/definitions/entry"
+    },
+    "money": {
+      "$ref": "#/definitions/entry"
+    },
+    "publish": {
+      "$ref": "#/definitions/entry"
+    },
+    "release": {
+      "$ref": "#/definitions/entry"
+    },
+    "fact": {
+      "$ref": "#/definitions/entry"
+    },
+    "other": {
+      "$ref": "#/definitions/entry"
+    }
+  }
+}

@@ -2755,6 +2755,21 @@ const CLOSING_NONE_DUE = {
   r = gg(`${GT} reconcile`); check('S4 gate guard: gate.mjs reconcile → BLOCKED (always; the owner\'s shell verb)', blocked(r), why2(r));
   r = gg('node "$CLAUDE_PLUGIN_ROOT/tools/publish-gate.mjs" approve P-001'); check('S4 gate guard: publish-gate.mjs approve is not gate.mjs → silent', silent(r), why2(r));
   r = gg(`${GT} record G-demo-0badc0de yes`, NOUN, { bin: { jq: false } }); check('S4 gate guard: jq missing → the raw event JSON is matched, gate.mjs record still BLOCKED', blocked(r), why2(r));
+  // ── S4b (AC-39): who may answer — unattended only; the digest (AC-42) is the property.
+  const GW = 'gate guard (AC-39';
+  const gw = (tool, file_path, env = NOUN) => runHook({ event: 'PreToolUse', desc: GW, git: true, input: { tool_name: tool, tool_input: { file_path, content: '{}', old_string: 'a', new_string: 'b' } }, env });
+  const cfgWrites = ['echo {} > .claude/gate-policy.json', 'echo {} >> .claude/runner.json', 'printf x | tee .claude/runner.json', "sed -i '' s/a/b/ .claude/gate-policy.json", 'cp /tmp/forged.json .claude/runner.json', 'mv /tmp/forged.json .claude/gate-policy.json'];
+  const cw = cfgWrites.map((c) => [c, gg(c, UN)]);
+  check('S4b gate guard: unattended Bash write (> / >> / tee / sed -i / cp / mv) to .claude/gate-policy.json and .claude/runner.json → each BLOCKED', cw.every(([, x]) => blocked(x)), cw.filter(([, x]) => !blocked(x)).map(([c, x]) => `${c}: ${why2(x)}`).join(' | '));
+  r = gw('Edit', '.plans/pending-gates.md', UN); check('S4b gate guard: unattended Edit of .plans/pending-gates.md → BLOCKED (the Write|Edit|MultiEdit group runs the same body)', blocked(r), why2(r));
+  const wr = [gw('Write', '/x/proj/.claude/runner.json', UN), gw('MultiEdit', '.claude/gate-policy.json', UN)];
+  check('S4b gate guard: unattended Write of .claude/runner.json / MultiEdit of .claude/gate-policy.json → BLOCKED', wr.every(blocked), wr.map(why2).join(' | '));
+  const att = [gg('echo {} > .claude/runner.json'), gw('Write', '.claude/runner.json'), gw('Edit', '.claude/gate-policy.json')];
+  check('S4b gate guard: attended write to .claude/runner.json (Bash or Write) and Edit of gate-policy.json → silent (/connect approver writes them with the owner present)', att.every(silent), att.map(why2).join(' | '));
+  r = gg(`${GT} predict G-demo-0badc0de --answer yes --by shadow`, UN); check('S4b gate guard: unattended gate.mjs predict → silent (a shadow prediction cannot change an answer)', silent(r), why2(r));
+  r = gg(`${GT} approver --set '{"route":"owner"}'`, UN); check('S4b gate guard: unattended gate.mjs approver → BLOCKED (the owner\'s shell line)', blocked(r), why2(r));
+  const rd = [gg('cat .claude/runner.json && jq .approver .claude/gate-policy.json', UN), gw('Write', 'docs/notes.md', UN)];
+  check('S4b gate guard: unattended reads of the config files and a Write elsewhere → silent', rd.every(silent), rd.map(why2).join(' | '));
 }
 
 // ── Child silencer (tune-presets D4): inside a claude-p child spawned by

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# gate guard (AC-21, PreToolUse/Bash) — no model turn answers, records or polls a gate.
+# gate guard (AC-21 + AC-39, PreToolUse/Bash and Write|Edit|MultiEdit) — no model turn
+# answers, records or polls a gate, or (unattended) rewrites who may answer.
 #
 # Gates are answered ONLY by an allow-listed sender's reply on the channel, read
 # by `gate.mjs poll` inside the runner process (tools/gate.mjs). This hook keeps
@@ -14,10 +15,14 @@
 #      and a > / >> / tee / sed -i write onto pending-gates.md or decision-log.md.
 #   2. Unattended — hl_unattended (handoff-lib.sh): AGENTIC_WORKFLOW_UNATTENDED=1
 #      OR a live round lock for the cwd. Tested FIRST and never skipped: this hook
-#      has no AGENTIC_WORKFLOW_CHILD exit (G3). Also BLOCK gate.mjs poll|expire,
-#      runner.mjs inside inline code, and every runner.mjs verb except status,
+#      has no AGENTIC_WORKFLOW_CHILD exit (G3). Also BLOCK gate.mjs poll|expire|approver,
+#      runner.mjs inside inline code, every runner.mjs verb except status,
 #      stop and pause (the /run parent needs those while a round is live) —
-#      named, so reading the file (grep, sed -n, git diff) stays open.
+#      named, so reading the file (grep, sed -n, git diff) stays open — a Bash
+#      > / >> / tee / sed -i / cp / mv onto .claude/gate-policy.json or .claude/runner.json,
+#      and (Write/Edit/MultiEdit, tool_input.file_path) a write of either file or of
+#      .plans/pending-gates.md. Defence in depth: the PROPERTY is the runner's digest
+#      (AC-42), which also catches a write no shape names. Attended, both stay writable.
 #   3. Anything else → exit 0, silent.
 # No jq → the raw event JSON is matched (fails toward blocking). The library
 # missing → treated as unattended (fail closed). The hooks.json wrapper passes
@@ -30,7 +35,8 @@
 
 INPUT=$(cat)
 if ! CMD=$(printf '%s' "$INPUT" | jq -r '.tool_input.command // ""' 2>/dev/null); then CMD=$INPUT; fi
-[ -n "$CMD" ] || exit 0
+if ! FP=$(printf '%s' "$INPUT" | jq -r '.tool_input.file_path // ""' 2>/dev/null); then FP=$INPUT; fi
+[ -n "$CMD" ] || [ -n "$FP" ] || exit 0
 T=$(printf '%s' "$CMD" | tr '\n' ' ' | sed "s/[\\\\\"']//g")
 
 block() { echo "❌ BLOCKED: $1" >&2; exit 2; }
@@ -40,6 +46,7 @@ G='(^|[^A-Za-z0-9_.-])gate\.mjs'
 R='(^|[^A-Za-z0-9_.-])runner\.mjs'
 S='[[:space:]]+'
 F='(pending-gates|decision-log)\.md'
+C='\.claude/(gate-policy|runner)\.json'
 
 # 1. Always.
 has "$G$S(record|answer|approve|reconcile)$W" \
@@ -63,6 +70,14 @@ if [ "$UN" = 1 ]; then
   # Every verb but status / stop / pause, named (a read of the file — grep, sed -n, git diff — stays open).
   has "$R$S(next|round|begin|classify|record|wait|resume)$W" \
     && block "a round never runs the runner — only runner.mjs status, stop and pause stay open while a round is live."
+  has "$G$S""approver$W" && block "who may answer is the owner's to set — print \`gate.mjs approver --set '<json>'\` for the owner to run at the shell."
+  WHO="who may answer (.claude/gate-policy.json, .claude/runner.json) is never rewritten by a round"
+  has ">[[:space:]]*[^[:space:]|;&]*$C" && block "$WHO (redirect)."
+  has "(^|[^A-Za-z0-9_-])tee([[:space:]]+-[A-Za-z-]+)*[^|;&]*$C" && block "$WHO (tee)."
+  has "(^|[^A-Za-z0-9_-])sed[[:space:]]([^|;&]*[[:space:]])?(-[A-Za-z]*i[A-Za-z]*|--in-place)[^|;&]*$C" && block "$WHO (sed -i)."
+  has "(^|[^A-Za-z0-9_-])(cp|mv)[[:space:]][^|;&]*$C" && block "$WHO (cp / mv)."
+  printf '%s' "$FP" | grep -Eq -- "(^|/)($C|\.plans/pending-gates\.md)" \
+    && block "$WHO, and .plans/pending-gates.md is a projection gate.mjs writes (Write/Edit)."
 
 fi
 exit 0

@@ -6,10 +6,12 @@
 // and Telegram Bot API methods gate.mjs calls. It is reached ONLY through deps.baseUrl,
 // which the harness passes by importing the module — the CLI always targets the real
 // hosts, and the CLI case runs under a fetch stub (no network) to prove it. A clock is
-// injected. Canary: SLACK_BOT_TOKEN=xoxb-TEST-SECRET-0003 (never a real value).
+// injected. Canaries: SLACK_BOT_TOKEN=xoxb-TEST-SECRET-0003, the http bearer
+// TEST-SECRET-HTTP-0007 (never real values). The http channel's Ed25519 key pairs are
+// generated in the run (crypto.generateKeyPairSync) — no key is committed.
 
 import http from 'node:http';
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign as edSign } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -23,6 +25,7 @@ const RUNNER = path.join(PLUGIN, 'tools/runner.mjs');
 const TMP = mkdtempSync(path.join(tmpdir(), 'gate-test-'));
 const SECRET = 'xoxb-TEST-SECRET-0003';
 const TG_TOKEN = '123456:TEST-SECRET-TG-0006';
+const HTTP_TOKEN = 'TEST-SECRET-HTTP-0007';
 const GITCONFIG = path.join(TMP, 'gitconfig');
 writeFileSync(GITCONFIG, '[user]\n\tname = gate test\n\temail = gate@test.invalid\n[init]\n\tdefaultBranch = main\n');
 const FAKE_CLAUDE = path.join(TMP, 'claude');
@@ -51,7 +54,8 @@ const sha = (s) => createHash('sha256').update(s).digest('hex');
 // ── the fake transport ─────────────────────────────────────────────────────
 const fx = {
   requests: [], slackMsgs: new Map(), replies: new Map(), reactions: new Map(), edits: [], tgMsgs: new Map(), updates: [], tgNext: 1, upd: 1, ts: 1, down: false, onPost: null,
-  reset() { Object.assign(this, { requests: [], slackMsgs: new Map(), replies: new Map(), reactions: new Map(), edits: [], tgMsgs: new Map(), updates: [], down: false, onPost: null }); },
+  httpGates: new Map(), httpAnswers: new Map(), httpReceipts: [], httpAuth: [],
+  reset() { Object.assign(this, { requests: [], slackMsgs: new Map(), replies: new Map(), reactions: new Map(), edits: [], tgMsgs: new Map(), updates: [], down: false, onPost: null, httpGates: new Map(), httpAnswers: new Map(), httpReceipts: [], httpAuth: [] }); },
 };
 const BOT = { user_id: 'UBOT', bot_id: 'BBOT' };
 const TG_BOT = 999;
@@ -85,8 +89,23 @@ const server = http.createServer((req, res) => {
         return send({ ok: true, messages: [p, ...(fx.replies.get(k) || [])] });
       }
       if (m === 'reactions.get') return send({ ok: true, message: { reactions: fx.reactions.get(`${q.channel}/${q.timestamp}`) || [] } });
-      if (m === 'chat.update') { fx.edits.push(b); return send({ ok: true }); }
+      if (m === 'chat.update') { // the edit REPLACES the message text, as Slack does
+        fx.edits.push(b);
+        const k = `${b.channel}/${b.ts}`;
+        if (fx.slackMsgs.has(k)) fx.slackMsgs.set(k, { ...fx.slackMsgs.get(k), text: b.text });
+        return send({ ok: true });
+      }
       return send({ ok: false, error: 'unknown_method' });
+    }
+    // The generic http channel (AC-38): the server only carries bytes.
+    const hm = u.pathname.match(/^\/gates(?:\/([^/]+)\/(answers|receipt))?$/);
+    if (hm) {
+      fx.httpAuth.push(req.headers.authorization || '');
+      if (req.headers.authorization !== `Bearer ${HTTP_TOKEN}`) { res.writeHead(401); return res.end('{}'); }
+      if (!hm[1] && req.method === 'POST') { fx.httpGates.set(b.id, b); res.writeHead(201, { 'content-type': 'application/json' }); return res.end('{}'); }
+      if (hm[2] === 'answers' && req.method === 'GET') return send(fx.httpAnswers.get(decodeURIComponent(hm[1])) || []);
+      if (hm[2] === 'receipt' && req.method === 'POST') { fx.httpReceipts.push({ id: decodeURIComponent(hm[1]), ...b }); res.writeHead(204); return res.end(); }
+      res.writeHead(404); return res.end('{}');
     }
     const tm = u.pathname.match(/^\/bot([^/]+)\/(.+)$/);
     if (tm) {
@@ -102,7 +121,12 @@ const server = http.createServer((req, res) => {
         fx.updates = fx.updates.filter((x) => x.update_id >= (b.offset || 0));
         return send({ ok: true, result: fx.updates });
       }
-      if (m === 'editMessageText') { fx.edits.push(b); return send({ ok: true, result: true }); }
+      if (m === 'editMessageText') {
+        fx.edits.push(b);
+        const k = `${b.chat_id}/${b.message_id}`;
+        if (fx.tgMsgs.has(k)) fx.tgMsgs.set(k, { ...fx.tgMsgs.get(k), text: b.text });
+        return send({ ok: true, result: true });
+      }
       return send({ ok: false, description: 'unknown' });
     }
     send({ ok: false }, 404);
@@ -124,7 +148,7 @@ const tgTap = (msg, fromId, data) => fx.updates.push({ update_id: fx.upd++, call
 let NOW = Date.parse('2026-12-01T00:00:00Z');
 const clock = () => NOW;
 const HOUR = 3600000;
-const ENV = { GT_SLACK: SECRET, GT_CHAT: 'C0OWNER', GT_CCHAT: 'C0CLIENT', GT_TG: TG_TOKEN, GT_TGCHAT: '4242', SLACK_BOT_TOKEN: SECRET };
+const ENV = { GT_SLACK: SECRET, GT_CHAT: 'C0OWNER', GT_CCHAT: 'C0CLIENT', GT_TG: TG_TOKEN, GT_TGCHAT: '4242', SLACK_BOT_TOKEN: SECRET, GT_URL: 'https://gates.invalid', GT_HTOK: HTTP_TOKEN };
 const SLACK_OWNER = { kind: 'slack', token_env: 'GT_SLACK', chat_env: 'GT_CHAT', route: 'owner' };
 const SLACK_CLIENT = { kind: 'slack', token_env: 'GT_SLACK', chat_env: 'GT_CCHAT', route: 'client' };
 const TG_OWNER = { kind: 'telegram', token_env: 'GT_TG', chat_env: 'GT_TGCHAT', route: 'owner' };
@@ -798,6 +822,331 @@ try {
     const r = spawnSync('bash', ['-c', mg.command], { cwd: d, encoding: 'utf8', input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: cmd } }), env: { ...process.env, CLAUDE_PLUGIN_ROOT: PLUGIN } });
     check('Do 5: a verified staging-merge yes (answered yes) still meets the merge guard — the merge command is BLOCKED without a §10 delegation',
       answeredOf(d, o.id)[0] && answeredOf(d, o.id)[0].answer === 'yes' && r.status === 2 && /BLOCKED/.test(r.stderr), `${r.status} ${r.stderr.slice(0, 200)}`);
+  }
+
+  // ══ S4b ═══════════════════════════════════════════════════════════════════
+  const keyPair = () => { const { publicKey, privateKey } = generateKeyPairSync('ed25519'); return { x: publicKey.export({ format: 'jwk' }).x, sk: privateKey }; };
+  const OWN = keyPair();
+  const CLI_K = keyPair();
+  const EVIL = keyPair();
+  const AT = '2026-12-01T01:00:00Z';
+  const signAns = (sk, g, answer, reason, at) => edSign(null, Buffer.from(JSON.stringify([g.id, g.nonce, g.class, g.q, answer, reason ?? '', at]), 'utf8'), sk).toString('base64url');
+  const signed = (sk, g, answer, reason = '', key_id = 'owner-1', at = AT) => ({ answer, reason, answered_at: at, key_id, signature: signAns(sk, g, answer, reason, at) });
+  const HTTP_CH = { kind: 'http', route: 'owner', url_env: 'GT_URL', token_env: 'GT_HTOK', owner_keys: [{ id: 'owner-1', ed25519: OWN.x }], client_keys: [{ id: 'client-1', ed25519: CLI_K.x }] };
+  const snap = (d, id) => G.gateView(d).gates.get(id);
+  const ans = (id, item) => fx.httpAnswers.set(id, [...(fx.httpAnswers.get(id) || []), item]);
+  const SCHEMA = JSON.parse(readFileSync(path.join(PLUGIN, 'templates/gate-contract.schema.json'), 'utf8'));
+  const POLICY_SCHEMA = JSON.parse(readFileSync(path.join(PLUGIN, 'templates/gate-policy.schema.json'), 'utf8'));
+  // A zero-dep validator that ENFORCES pattern / enum / const / oneOf (agents-test's ignores them).
+  const vschema = (value, schema, root, where = '') => {
+    if (schema.$ref) return vschema(value, root.definitions[schema.$ref.split('/').pop()], root, where);
+    const errs = [];
+    const typeOf = (v) => (v === null ? 'null' : Array.isArray(v) ? 'array' : Number.isInteger(v) ? 'integer' : typeof v);
+    if ('const' in schema && value !== schema.const) errs.push(`${where}: not ${schema.const}`);
+    if (schema.enum && !schema.enum.includes(value)) errs.push(`${where}: ${JSON.stringify(value)} not in enum`);
+    if (schema.oneOf) { const n = schema.oneOf.filter((x) => vschema(value, x, root, where).length === 0).length; if (n !== 1) errs.push(`${where}: matches ${n} of oneOf`); }
+    const types = [].concat(schema.type || []);
+    const t = typeOf(value);
+    if (types.length && !types.includes(t)) { errs.push(`${where}: expected ${types.join('|')}, got ${t}`); return errs; }
+    if (t === 'string' && schema.pattern && !new RegExp(schema.pattern).test(value)) errs.push(`${where}: pattern mismatch: ${value.slice(0, 160)}`);
+    if (t === 'object' && schema.properties) {
+      for (const k of schema.required || []) if (!(k in value)) errs.push(`${where}: missing "${k}"`);
+      if (schema.additionalProperties === false) for (const k of Object.keys(value)) if (!(k in schema.properties)) errs.push(`${where}: unexpected "${k}"`);
+      for (const [k, sub] of Object.entries(schema.properties)) if (k in value) errs.push(...vschema(value[k], sub, root, `${where}.${k}`));
+    }
+    if (t === 'array' && schema.items) value.forEach((v, i) => errs.push(...vschema(v, schema.items, root, `${where}[${i}]`)));
+    return errs;
+  };
+  const V = (def, value) => vschema(value, { $ref: `#/definitions/${def}` }, SCHEMA);
+  const HTTP_SEEN = { gates: [], receipts: [], answers: [] };
+  const keepHttp = () => { HTTP_SEEN.gates.push(...fx.httpGates.values()); HTTP_SEEN.receipts.push(...fx.httpReceipts); for (const v of fx.httpAnswers.values()) HTTP_SEEN.answers.push(...v); };
+
+  // ── AC-38: the http channel — a signed answer, and nothing else ───────────
+  {
+    fx.reset();
+    const d = mkdirs(mkRepo(APPROVER({ channels: [HTTP_CH] })));
+    const o = await open(d);
+    const postedAtOpen = fx.httpGates.has(o.id);
+    await poll(d);
+    const g = snap(d, o.id);
+    const body = fx.httpGates.get(o.id);
+    check('http: `open` never posts (G1 — an http gate is posted only by poll); poll POSTs /gates {id, class, nonce, q, question, text, choices} with the bearer token and snapshots exactly that',
+      !postedAtOpen && body && g && g.q === sha(body.question) && body.q === g.q && body.nonce === g.nonce && body.class === 'decision' && g.msgs[0] === `http:GT_URL/${o.id}`
+        && fx.httpAuth.length > 0 && fx.httpAuth.every((a) => a === `Bearer ${HTTP_TOKEN}`), JSON.stringify({ postedAtOpen, g, body }));
+    ans(o.id, signed(OWN.sk, g, 'yes'));
+    await poll(d);
+    const a = answeredOf(d, o.id);
+    check('http: a signed owner answer is accepted — proof `signature:owner-1`, source `owner via http:owner-1`, the receipt POSTed to /gates/<id>/receipt',
+      a.length === 1 && a[0].answer === 'yes' && a[0].proof === 'signature:owner-1' && a[0].source === 'owner via http:owner-1' && fx.httpReceipts.some((r) => r.id === o.id && /answered: yes by owner-1/.test(r.text)), JSON.stringify(a));
+    ans(o.id, signed(OWN.sk, g, 'yes'));
+    ans(o.id, signed(OWN.sk, g, 'no', 'second thoughts', 'owner-1', '2026-12-01T02:00:00Z'));
+    await poll(d); await poll(d);
+    check('http: the nonce is consumed — the same signed answer replayed, and a second valid signed answer, → still one answered event (yes), one "already answered" receipt, one answered receipt',
+      answeredOf(d, o.id).length === 1 && answeredOf(d, o.id)[0].answer === 'yes' && fx.httpReceipts.filter((r) => r.id === o.id && /is already answered/.test(r.text)).length === 1
+        && fx.httpReceipts.filter((r) => r.id === o.id && /answered: yes/.test(r.text)).length === 1, JSON.stringify(fx.httpReceipts));
+    keepHttp();
+  }
+  {
+    fx.reset();
+    const d = mkdirs(mkRepo(APPROVER({ channels: [HTTP_CH] })));
+    const ids = {};
+    for (const k of ['unsigned', 'wrongkey', 'altered', 'otherclass', 'repost', 'newline', 'replay']) ids[k] = (await open(d, { what: `case ${k}` })).id;
+    const merge = (await open(d, { class: 'merge', what: 'merge PR 9 into main' })).id;
+    await poll(d);
+    const S = (k) => snap(d, ids[k]);
+    ans(ids.unsigned, { answer: 'yes', reason: '', answered_at: AT, key_id: 'owner-1' });
+    ans(ids.wrongkey, signed(EVIL.sk, S('wrongkey'), 'yes'));
+    ans(ids.altered, { ...signed(OWN.sk, S('altered'), 'no'), answer: 'yes' });
+    ans(ids.otherclass, signed(OWN.sk, { ...S('otherclass'), class: 'staging-merge' }, 'yes'));
+    // G1: the server re-posts the gate with the same id and nonce and ANOTHER question; the owner key signs THAT text.
+    const reText = '🛑 demo needs your OK: deploy the new pricing to production.';
+    fx.httpGates.set(ids.repost, { ...fx.httpGates.get(ids.repost), question: reText, q: sha(reText) });
+    ans(ids.repost, signed(OWN.sk, { ...S('repost'), q: sha(reText) }, 'yes'));
+    // A line moved between answer and reason: signed ['no', 'too soon\nyes'], sent as answer 'no\ntoo soon', reason 'yes'.
+    ans(ids.newline, { ...signed(OWN.sk, S('newline'), 'no', 'too soon\nyes'), answer: 'no\ntoo soon', reason: 'yes' });
+    // Gate replay's genuine answer, copied onto gate unsigned's id: another id / nonce / q → not an answer there.
+    const genuine = signed(OWN.sk, S('replay'), 'yes');
+    ans(ids.replay, genuine);
+    ans(ids.unsigned, genuine);
+    ans(merge, signed(CLI_K.sk, snap(d, merge), 'yes', '', 'client-1'));
+    await poll(d); await poll(d);
+    const none = (k) => answeredOf(d, ids[k]).length === 0;
+    const al = alerts(d);
+    check('http: an UNSIGNED answer is not an answer — ignored, logged and alerted once (two polls)', none('unsigned') && (al.match(new RegExp(`key owner-1 \\(no valid signature\\) on gate ${ids.unsigned}`, 'g')) || []).length === 1, al);
+    check('http: a signature by an unlisted key claiming a listed key id → not an answer', none('wrongkey'));
+    check('http: an altered answer (signed `no`, sent `yes`) → not an answer', none('altered'));
+    check('http: a signature over another class (staging-merge instead of the snapshot\'s decision) → not an answer', none('otherclass'));
+    check('http G1: a re-post with different text — same id and nonce, the owner key signs THAT question → not an answer (the q in the signed bytes is the snapshot\'s)', none('repost') && snap(d, ids.repost).state === 'open');
+    check('http: a line moved between `answer` and `reason` does not verify', none('newline'));
+    check('http: a genuine signed answer replayed onto another gate (another id, nonce, q) → not an answer there; on its own gate → recorded', none('unsigned') && answeredOf(d, ids.replay).length === 1);
+    check('http: a client_keys answer on an owner-only class (merge) → ignored + logged + alerted once', answeredOf(d, merge).length === 0 && (al.match(new RegExp(`unlisted user client-1 on gate ${merge}`, 'g')) || []).length === 1, al);
+    ans(ids.newline, signed(OWN.sk, S('newline'), 'no', 'too soon\nwait for the Q1 numbers'));
+    await poll(d);
+    const nl = answeredOf(d, ids.newline);
+    check('http: a `reason` containing newlines signs and verifies (recorded as one line)', nl.length === 1 && nl[0].answer === 'no' && nl[0].reason === 'too soon wait for the Q1 numbers', JSON.stringify(nl));
+    keepHttp();
+  }
+  {
+    fx.reset();
+    const d = mkdirs(mkRepo(APPROVER({ channels: [HTTP_CH] })));
+    const o = await open(d);
+    await poll(d);
+    ans(o.id, signed(CLI_K.sk, snap(d, o.id), 'yes', '', 'client-1'));
+    await poll(d);
+    const a = answeredOf(d, o.id);
+    check('http: a client_keys answer on `decision` (in client_may) is recorded `source: client via http:client-1` — never as the owner\'s',
+      a.length === 1 && a[0].source === 'client via http:client-1' && a[0].proof === 'signature:client-1', JSON.stringify(a));
+    keepHttp();
+  }
+  {
+    // Two channels: the first valid answer wins, the other channel gets the receipt; reconcile re-verifies an http answer by its signature.
+    fx.reset();
+    const d = mkdirs(mkRepo(APPROVER({ channels: [SLACK_OWNER, HTTP_CH] })));
+    const o = await open(d);
+    const h = await open(d, { what: 'an http-answered gate' });
+    await poll(d);
+    const g = snap(d, o.id);
+    check('two channels: the gate is bound on Slack (read back) AND http (as posted) — one snapshot, both message ids', g.msgs.length === 2 && g.msgs.some((m) => m.startsWith('slack:')) && g.msgs.includes(`http:GT_URL/${o.id}`), JSON.stringify(g));
+    reply(gateMsgKey(o.id), 'UOWNER', 'yes');
+    await poll(d);
+    ans(o.id, signed(OWN.sk, g, 'no', 'changed my mind'));
+    await poll(d);
+    const a = answeredOf(d, o.id);
+    check('two channels: the first valid answer (Slack yes) wins; the http channel gets the receipt, and its later signed `no` only an "already answered" receipt',
+      a.length === 1 && a[0].answer === 'yes' && a[0].channel === 'slack:C0OWNER' && fx.httpReceipts.some((r) => r.id === o.id && /answered: yes by UOWNER/.test(r.text)) && fx.httpReceipts.some((r) => r.id === o.id && /is already answered/.test(r.text)), JSON.stringify(fx.httpReceipts));
+    const sp = path.join(SD(d), 'answers.jsonl');
+    const buf = readFileSync(sp);
+    const baseline = { length: buf.length, sha256: createHash('sha256').update(buf).digest('hex') };
+    ans(h.id, signed(OWN.sk, snap(d, h.id), 'yes'));
+    await poll(d);
+    const forged = { event: 'answered', id: h.id, at: AT, answer: 'yes', reason: '', user: 'owner-1', source: 'owner via http:owner-1', proof: 'signature:owner-1', channel: 'http:GT_URL', reply_id: `GT_URL/${h.id}#0000000000000000` };
+    const genuineN = store(d).findIndex((e) => e.event === 'answered' && e.id === h.id) + 1;
+    writeFileSync(sp, `${read(sp)}${JSON.stringify(forged)}\n`);
+    const rc = await G.reconcile({ cwd: d, baseline, dryRun: false, baseUrl: BASE, now: clock, env: ENV });
+    const voided = new Set(store(d).filter((e) => e.event === 'void').map((e) => e.line));
+    check('reconcile: an http answer after the baseline is re-verified by its signature and survives; a forged http `answered` line is void',
+      genuineN > 0 && !voided.has(genuineN) && rc.voids.length === 1 && rc.voids[0].id === h.id && snap(d, h.id).state === 'answered', rc.lines.join(' | '));
+    keepHttp();
+  }
+  {
+    const bad = (ch) => { try { G.approverOf({ approver: APPROVER({ channels: [ch] }) }); return false; } catch (e) { return e.code === 1; } };
+    check('http config: a key that is not a raw 32-byte base64url Ed25519 key, a URL value in url_env, a duplicate key id, or no key at all → exit 1',
+      bad({ ...HTTP_CH, owner_keys: [{ id: 'k', ed25519: 'AAAA' }] }) && bad({ ...HTTP_CH, url_env: 'https://x.invalid' }) && bad({ ...HTTP_CH, client_keys: [{ id: 'owner-1', ed25519: CLI_K.x }] })
+        && bad({ ...HTTP_CH, owner_keys: [], client_keys: [] }) && !bad(HTTP_CH));
+  }
+
+  // ── AC-37: policy (read and recorded, never executed; never lifts L2) ─────
+  {
+    fx.reset();
+    const d = mkdirs(mkRepo());
+    const o = await open(d);
+    const ps = G.policyShow(d);
+    check('policy: no .claude/gate-policy.json → every type owner; the row says answerer=owner', ps.file === null && ps.types.length === 6 && ps.types.every((t) => t.answerer === 'owner') && / · answerer=owner · /.test(rawRow(d, o.id)) && V('policy_show', ps).length === 0, JSON.stringify(ps));
+    const POL = { other: { answerer: 'rule', limits: { max_usd: 5, nested: { a: [1, 2, { b: null }] } }, rules: [{ when: 'copy', then: 'yes' }, 'free text', 7] }, release: { answerer: 'agent:shipper' } };
+    writeFileSync(path.join(d, '.claude/gate-policy.json'), `${JSON.stringify(POL)}\n`);
+    const ps2 = G.policyShow(d);
+    const other = ps2.types.find((t) => t.type === 'other');
+    check('policy: arbitrary `limits` / `rules` content validates (policy schema) and is shown unchanged',
+      vschema(POL, POLICY_SCHEMA, POLICY_SCHEMA).length === 0 && JSON.stringify(other.limits) === JSON.stringify(POL.other.limits) && JSON.stringify(other.rules) === JSON.stringify(POL.other.rules) && V('policy_show', ps2).length === 0, JSON.stringify(other));
+    const r = await open(d, { what: 'policy rule gate' });
+    await poll(d);
+    check('policy: a `rule` entry is recorded on the row `owner (policy rule not enabled in this version)` and NOT executed — the gate still goes to the owner, nothing answers it',
+      / · answerer=owner \(policy rule not enabled in this version\) · /.test(rawRow(d, r.id)) && !!gateMsgKey(r.id) && answeredOf(d, r.id).length === 0 && G.gateView(d).blocking.some((x) => x.id === r.id) && snap(d, r.id).answerer === 'owner (policy rule not enabled in this version)', rawRow(d, r.id));
+    reply(gateMsgKey(r.id), 'UOWNER', 'yes');
+    await poll(d);
+    check('policy: the owner\'s answer is recorded `owner via slack:…` and the decision-log row carries the answerer note', /^owner via slack:/.test(answeredOf(d, r.id)[0].source) && dlog(d).includes(`Gate ${r.id} (`) && /answerer=owner \(policy rule not enabled in this version\)/.test(dlog(d)));
+    const rowsBefore = read(path.join(d, '.plans/pending-gates.md'));
+    const obBefore = read(path.join(SD(d), 'outbox.jsonl'));
+    let code = null;
+    try { await open(d, { class: 'merge', what: 'merge PR 3 into main' }); } catch (e) { code = e.code; }
+    check('policy L2: an entry naming a non-owner (release: agent:shipper) for a merge gate → open exits 1 with a validation error, no row and no outbox line written',
+      code === 1 && read(path.join(d, '.plans/pending-gates.md')) === rowsBefore && read(path.join(SD(d), 'outbox.jsonl')) === obBefore);
+    const sm = await open(d, { class: 'staging-merge', what: 'merge PR 3 into staging' });
+    check('policy: the same entry on a staging-merge gate is recorded, not executed', / · answerer=owner \(policy agent:shipper not enabled in this version\) · /.test(rawRow(d, sm.id)));
+    writeFileSync(path.join(d, '.claude/gate-policy.json'), JSON.stringify({ other: { answerr: 'owner' } }));
+    let c2 = null;
+    try { await open(d); } catch (e) { c2 = e.code; }
+    check('policy: an invalid file (unknown key) → open exits 1; the policy schema rejects it too', c2 === 1 && vschema({ other: { answerr: 'owner' } }, POLICY_SCHEMA, POLICY_SCHEMA).length > 0);
+    check('AC-42: .claude/gate-policy.json is in the runner\'s protected set', R.PROTECTED.some((p) => p.root === 'project' && p.rel === '.claude/gate-policy.json'));
+  }
+
+  // ── AC-37: predict — shadow only ──────────────────────────────────────────
+  {
+    fx.reset();
+    const d = mkdirs(mkRepo());
+    const o = await open(d);
+    const x = await open(d, { what: 'a gate the owner withdraws' });
+    await poll(d);
+    const line = G.predict(d, o.id, { answer: 'no', by: 'shadow-1' });
+    await poll(d);
+    check('predict on an OPEN gate: the row carries predicted=no predictor=shadow-1 (kept across polls); the store never sees it', / · predicted=no · predictor=shadow-1 · /.test(rawRow(d, o.id)) && !read(path.join(SD(d), 'answers.jsonl')).includes('shadow-1') && /shadow only/.test(line), rawRow(d, o.id));
+    reply(gateMsgKey(o.id), 'UOWNER', 'yes');
+    await poll(d);
+    check('predict: the owner\'s yes decides (the prediction said no); both fields stay on the row and are copied to the decision-log row',
+      answeredOf(d, o.id)[0].answer === 'yes' && / · state=answered · /.test(rawRow(d, o.id)) && / · predicted=no · predictor=shadow-1 · /.test(rawRow(d, o.id)) && dlog(d).includes('predicted=no · predictor=shadow-1'), dlog(d));
+    const before = read(path.join(d, '.plans/pending-gates.md'));
+    const code = (f) => { try { f(); return 0; } catch (e) { return e.code; } };
+    const c1 = code(() => G.predict(d, o.id, { answer: 'yes', by: 'shadow-1' }));
+    const c2 = code(() => G.predict(d, 'G-demo-deadbeef', { answer: 'yes', by: 'shadow-1' }));
+    G.expireForce(d, x.id, { now: clock });
+    const mid = read(path.join(d, '.plans/pending-gates.md'));
+    const c3 = code(() => G.predict(d, x.id, { answer: 'yes', by: 'shadow-1' }));
+    check('predict on an answered gate, an unknown id, or a closed-expired gate → exit 2, pending-gates.md byte-identical', c1 === 2 && c2 === 2 && c3 === 2 && mid === read(path.join(d, '.plans/pending-gates.md')) && before.split('\n').filter((l) => l.includes(o.id))[0] === mid.split('\n').filter((l) => l.includes(o.id))[0]);
+    check('expire --force: an OPEN gate → closed-expired now (an `expired` event with forced: true), never a yes or a no', snap(d, x.id).state === 'closed-expired' && store(d).some((e) => e.event === 'expired' && e.id === x.id && e.forced === true) && answeredOf(d, x.id).length === 0);
+    check('expire --force: any other state (closed-expired again, answered) → exit 2', code(() => G.expireForce(d, x.id, { now: clock })) === 2 && code(() => G.expireForce(d, o.id, { now: clock })) === 2);
+  }
+
+  // ── AC-19: alert delivery ─────────────────────────────────────────────────
+  {
+    fx.reset();
+    const d = mkdirs(mkRepo());
+    await open(d);
+    await poll(d);
+    const ap = path.join(SD(d), 'alerts.log');
+    writeFileSync(ap, `${read(ap)}alert: 2026-12-01T00:00:00Z ⚠️ demo: test alert one\nnot an alert line ${'x'.repeat(20)}\nalert: 2026-12-01T00:00:00Z half-written`);
+    await poll(d); await poll(d);
+    const posted = [...fx.slackMsgs.values()].map((m) => m.text);
+    check('alerts: an `alert: ` line is delivered once through the outbox (kind alert) to the owner channel; a line without the prefix never; a half-written line waits',
+      posted.filter((t) => /test alert one/.test(t)).length === 1 && !posted.some((t) => /not an alert line/.test(t)) && !posted.some((t) => /half-written/.test(t)) && outbox(d).some((l) => l.kind === 'alert'), posted.join(' || '));
+  }
+
+  // ── M3: what / unit come from the hashed question, not the row ────────────
+  {
+    fx.reset();
+    const d = mkdirs(mkRepo());
+    const UNIT = '/agentic-workflow:mission demo continue';
+    const a = await open(d, { unit: UNIT, what: 'gate whose what is edited' });
+    const b = await open(d, { unit: UNIT, what: 'gate whose unit is edited' });
+    const c = await open(d, { unit: UNIT, what: 'an untouched gate.' });
+    const rp = path.join(d, '.plans/pending-gates.md');
+    writeFileSync(rp, read(rp).replace('what="gate whose what is edited"', 'what="ship it to production"').replace(new RegExp(`(- ${b.id} [^\\n]*)unit="[^"]*"`), '$1unit="/agentic-workflow:promote staging"'));
+    await poll(d);
+    const msg = fx.slackMsgs.get(gateMsgKey(c.id)).text;
+    check('M3: the gate message shows the unit, inside the hashed question (q covers it)', msg.includes(`On yes the runner starts: ${UNIT}`) && sha(outbox(d).find((l) => l.id === c.id && l.kind === 'gate').question).startsWith(G.machineLine(msg).q16));
+    check('M3: a row whose what or unit disagrees with the question the owner saw → the gate is void at first sight', snap(d, a.id).state === 'void' && snap(d, b.id).state === 'void' && /what differs/.test(snap(d, a.id).void) && /unit differs/.test(snap(d, b.id).void), JSON.stringify([snap(d, a.id), snap(d, b.id)]));
+    check('M3: an untouched gate snapshots what (stripDot form) and unit from the question', snap(d, c.id).what === 'an untouched gate' && snap(d, c.id).unit === UNIT, JSON.stringify(snap(d, c.id)));
+  }
+
+  // ── M6: hold beats ✅ from the same approver in one poll ──────────────────
+  {
+    fx.reset();
+    const d = mkdirs(mkRepo());
+    const o = await open(d);
+    await poll(d);
+    const key = gateMsgKey(o.id);
+    reply(key, 'UOWNER', 'hold');
+    react(key, 'white_check_mark', 'UOWNER');
+    await poll(d); await poll(d);
+    const s1 = snap(d, o.id);
+    check('M6: a text `hold` and a ✅ reaction from the same approver in one poll → hold (not yes), and still hold on the next poll', s1.state === 'hold' && answeredOf(d, o.id).length === 0 && Array.isArray(s1.held.superseded) && s1.held.superseded.length === 1, JSON.stringify(s1));
+    reply(key, 'UOWNER', 'yes');
+    await poll(d);
+    check('M6: …a later text `yes` still answers the held gate', answeredOf(d, o.id).length === 1 && answeredOf(d, o.id)[0].answer === 'yes');
+  }
+
+  // ── receipt edit: the machine line survives; a whole-store reconcile keeps the answer ──
+  {
+    fx.reset();
+    const d = mkdirs(mkRepo());
+    const o = await open(d);
+    await poll(d);
+    const key = gateMsgKey(o.id);
+    reply(key, 'UOWNER', 'yes');
+    await poll(d);
+    const edited = fx.slackMsgs.get(key).text;
+    const rc = await G.reconcile({ cwd: d, baseline: null, dryRun: false, baseUrl: BASE, now: clock, env: ENV });
+    check('receipt edit: the edited gate message keeps the machine line LAST; a whole-store reconcile then voids nothing and the answered Slack gate stands',
+      /answered: yes/.test(edited) && G.machineLine(edited) && G.machineLine(edited).id === o.id && rc.scope === 'whole' && rc.voids.length === 0 && snap(d, o.id).state === 'answered', `${edited} | ${rc.lines.join(' | ')}`);
+  }
+
+  // ── G2: resume shows the policy and the http keys after a tamper ──────────
+  {
+    const d = mkdirs(mkRepo(APPROVER({ channels: [HTTP_CH] })));
+    writeFileSync(path.join(d, '.claude/gate-policy.json'), JSON.stringify({ other: { answerer: 'rule' } }));
+    mkdirSync(SD(d), { recursive: true });
+    writeFileSync(path.join(SD(d), 'TAMPERED'), JSON.stringify({ names: ['.claude/gate-policy.json'], baseline: null }));
+    writeFileSync(path.join(SD(d), 'STOP'), 'state-tampered 2026-12-01T00:00:00Z\n');
+    const r = await R.resume(d, { confirm: false, gateDeps: { baseUrl: BASE, now: clock, env: ENV } });
+    const t = r.lines.join('\n');
+    check('G2: after a state-tampered stop, `resume` prints the resolved policy table and each http key id + public key before asking for --confirm-approvers',
+      r.code === 1 && t.includes(`owner key owner-1: ${OWN.x}`) && t.includes(`client key client-1: ${CLI_K.x}`) && /other: owner \(policy rule not enabled in this version\)/.test(t) && existsSync(path.join(SD(d), 'TAMPERED')), t);
+  }
+
+  // ── AC-39: every --json output and one row of each file validate against the schema ──
+  {
+    const d = mkdirs(mkRepo(APPROVER({ channels: [] })));
+    const cli = (...args) => { const r = spawnSync(process.execPath, [GATE, ...args], { cwd: d, encoding: 'utf8', env: { ...process.env } }); STDOUT.push(r.stdout); return { code: r.status, json: (() => { try { return JSON.parse(r.stdout); } catch { return null; } })(), out: r.stdout + r.stderr }; };
+    const op = cli('open', '--class', 'decision', '--what', 'schema check gate', '--json');
+    const pl = cli('poll', '--json');
+    const st = cli('status', '--json');
+    const st1 = cli('status', op.json && op.json.id, '--json');
+    const ps = cli('policy', 'show', '--json');
+    const errs = [['open', op], ['poll', pl], ['status', st], ['status', st1], ['policy_show', ps]].flatMap(([def, r]) => (r.code === 0 && r.json ? V(def, r.json) : [`${def}: exit ${r.code} ${r.out.slice(0, 200)}`]));
+    check('schema: open / poll / status / status <id> / policy show --json each validate against gate-contract.schema.json (contract_version 1)', errs.length === 0, errs.join(' ; '));
+    const rowErrs = [];
+    const evErrs = [];
+    let rows = 0; let logs = 0; let evs = 0; let obs = 0;
+    for (const dd of DIRS) {
+      for (const l of read(path.join(dd, '.plans/pending-gates.md')).split('\n').filter((x) => x.startsWith('- G-'))) { rows++; rowErrs.push(...V('pending_gates_row', l)); }
+      for (const l of dlog(dd).split('\n').filter((x) => /^\| \d{4}-.* Gate G-/.test(x))) { logs++; rowErrs.push(...V('decision_log_row', l)); }
+      for (const l of read(path.join(SD(dd), 'answers.jsonl')).split('\n')) { let e; try { e = JSON.parse(l); } catch { continue; } evs++; evErrs.push(...V('answers_event', e).map((x) => `${x} ${l.slice(0, 160)}`)); }
+      for (const e of outbox(dd)) { obs++; evErrs.push(...V('outbox_event', e)); }
+    }
+    check(`schema: every pending-gates row (${rows}) and decision-log row (${logs}) written in this run matches its pattern`, rows > 20 && logs > 5 && rowErrs.length === 0, rowErrs.slice(0, 3).join(' ; '));
+    check(`schema: every answers.jsonl event (${evs}) and outbox.jsonl line (${obs}) written in this run validates`, evs > 50 && obs > 50 && evErrs.length === 0, evErrs.slice(0, 3).join(' ; '));
+    const wire = [...HTTP_SEEN.gates.map((b) => V('http_gate_request', b)), ...HTTP_SEEN.receipts.map(({ id, kind, text }) => V('http_receipt_request', { id, kind, text })), V('http_answers', HTTP_SEEN.answers.filter((a) => typeof a.signature === 'string' && a.answer === 'yes' || a.answer === 'no'))].flat();
+    check(`schema: every http request body the fixture received (${HTTP_SEEN.gates.length} gates, ${HTTP_SEEN.receipts.length} receipts) and the signed answer items validate`, HTTP_SEEN.gates.length > 5 && HTTP_SEEN.receipts.length > 3 && wire.length === 0, wire.slice(0, 3).join(' ; '));
+    const good = rawRow(d, op.json.id);
+    const neg = [V('pending_gates_row', good.replace(' · answerer=owner · ', ' · answerer=rule · ')).length > 0, V('status', { ...st.json, extra: 1 }).length > 0,
+      V('answers_event', { event: 'approved', id: op.json.id, at: AT }).length > 0, V('decision_log_row', '| 2026-12-01 | Gate x |').length > 0, V('http_answer', { answer: 'yes', answered_at: AT, key_id: 'k', signature: 'short' }).length > 0];
+    check('schema: the validator is not vacuous — a row with answerer=rule, an extra status key, an unknown event, a junk log row and a short signature each FAIL', neg.every(Boolean), JSON.stringify(neg));
+    const surf = {};
+    for (const dd of DIRS) for (const f of ['.plans/pending-gates.md', 'docs/product/decision-log.md']) surf[`${dd}/${f}`] = read(path.join(dd, f));
+    for (const dd of DIRS) for (const f of ['outbox.jsonl', 'alerts.log', 'answers.jsonl']) surf[`${dd}/${f}`] = read(path.join(SD(dd), f));
+    surf.stdout = STDOUT.join('\n');
+    surf.http = JSON.stringify(HTTP_SEEN);
+    const leaks2 = Object.entries(surf).filter(([, t]) => /SECRET/.test(t)).map(([k]) => k);
+    check('SECRET grep after the S4b cases (every repo\'s rows, log, outbox, alerts, store, CLI stdout, every http body) = 0 — the http bearer token (TEST-SECRET-HTTP-0007) never leaves the Authorization header', leaks2.length === 0, leaks2.join(', '));
   }
 } finally {
   server.close();

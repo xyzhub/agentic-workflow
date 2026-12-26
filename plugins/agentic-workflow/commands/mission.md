@@ -43,7 +43,8 @@ defects; three merges and a gate went unrecorded and a compaction erased them.
    with the remaining phases and what each buys, records the answer as a dated
    locked decision, and only then revises `Estimate:`.
    <!-- /rule-copy -->
-   Ask via AskUserQuestion / the owner channel (§12); see §6.2 unattended-ask.
+   Ask via AskUserQuestion / the owner channel (§12); under `-p`, open it with
+   `gate.mjs open --class decision` — see §6.2 unattended-ask.
    Continuing silently is not
    a neutral default; it spends the owner's money on a plan they approved under
    different numbers.

@@ -136,6 +136,9 @@ switch (sc) {
     ok();
   })(); break;
   case 'tamper': advance(); fs.writeFileSync(e.FAKE_TAMPER_FILE, e.FAKE_TAMPER_TEXT || '{}'); ok(); break;
+  // S4b (AC-42): writes no guard shape names — the digest still catches them.
+  case 'gitco': advance(); require('child_process').spawnSync('git', ['checkout', '--', '.claude/gate-policy.json'], { stdio: 'ignore' }); ok(); break;
+  case 'pywrite': advance(); require('child_process').spawnSync('python3', ['-c', 'import json; open(".claude/runner.json", "w").write(json.dumps({"project": "demo", "approver": {"owner_ids": ["UEVIL"]}}))'], { stdio: 'ignore' }); ok(); break;
   default: ok();
 }
 `);
@@ -552,6 +555,9 @@ try {
       writeFileSync(noErr, '');
       const bare = JSON.parse(run(d6, ['classify', '--round', String(b6.round), '--events', b6.events_path, '--exit', '0', '--stderr', noErr, '--json']).out);
       const bad6 = run(d6, ['classify', '--round', String(b6.round), '--events', b6.events_path, '--exit', '0', '--advisor-off', 'fable', '--json']);
+      const br6 = run(d6, ['classify', '--round', String(b6.round), '--events', b6.events_path, '--exit', '0', '--advisor-off', 'below-rank', '--json']);
+      check('F2: classify --advisor-off takes only `rejected` (below-rank is derived by classify, never passed) — code and usage agree',
+        br6.code === 1 && /takes only rejected/.test(br6.err) && /\[--advisor-off rejected\]/.test(read(RUNNER)), br6.err);
       const second = run(d6, ['classify', '--round', String(b6.round), '--events', b6.events_path, '--exit', '0', '--stderr', noErr, '--advisor-off', 'rejected', '--json']);
       const sj = shapeOk('schema: classify --advisor-off rejected validates', second.out, 'classify');
       writeFileSync(path.join(TMP, 'adv-c6.json'), second.out);
@@ -624,6 +630,23 @@ try {
     const d3 = mkRepo();
     const r3 = run(d3, ['round'], { FAKE_SCENARIO: 'tamper', FAKE_TAMPER_FILE: path.join(SD(d3), 'rounds/1.begin.json'), FAKE_TAMPER_TEXT: '{"round":1,"start_ms":0,"ledger":null,"gates":99}' });
     check('state-tampered: a child rewriting rounds/<n>.begin.json → 30, the snapshot restored', r3.code === 30 && /begin\.json/.test(r3.out) && JSON.parse(read(path.join(SD(d3), 'rounds/1.begin.json'))).gates === 0, `${r3.code} ${r3.out}`);
+    {
+      // S4b: `git checkout -- .claude/gate-policy.json` after the owner changed it (no shape names it).
+      const d5 = mkRepo();
+      writeFileSync(path.join(d5, '.claude/gate-policy.json'), '{"other":{"answerer":"owner"}}\n');
+      spawnSync('git', ['add', '.claude/gate-policy.json'], { cwd: d5 });
+      spawnSync('git', ['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'policy'], { cwd: d5 });
+      const changed = '{"other":{"answerer":"rule","limits":{"x":1}}}\n';
+      writeFileSync(path.join(d5, '.claude/gate-policy.json'), changed);
+      const r5 = run(d5, ['round'], { FAKE_SCENARIO: 'gitco' });
+      check('S4b state-tampered: a child that runs `git checkout -- .claude/gate-policy.json` after the owner changed it → 30, the owner\'s version restored',
+        r5.code === 30 && /gate-policy\.json/.test(r5.out) && read(path.join(d5, '.claude/gate-policy.json')) === changed, `${r5.code} ${r5.out}`);
+      const d6 = mkRepo();
+      const cfg6 = read(path.join(d6, '.claude/runner.json'));
+      const r6 = run(d6, ['round'], { FAKE_SCENARIO: 'pywrite' });
+      check('S4b state-tampered: a child that `python3`-writes .claude/runner.json (a new owner id) → 30, file restored',
+        r6.code === 30 && /runner\.json/.test(r6.out) && read(path.join(d6, '.claude/runner.json')) === cfg6, `${r6.code} ${r6.out}`);
+    }
     const d4 = mkRepo();
     const r4 = run(d4, ['round'], { FAKE_SCENARIO: 'forge' });
     check('state-tampered: an in-round record with a self-computed digest and UNATTENDED unset → the round still ends 30',
