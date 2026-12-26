@@ -48,16 +48,16 @@ G='(^|[^A-Za-z0-9_.-])gate\.mjs'
 R='(^|[^A-Za-z0-9_.-])runner\.mjs'
 S='[[:space:]]+'
 F='(pending-gates|decision-log)\.md'
-# A write target: the file under .claude/ (any ./ or ../ between) or its bare name (after a cd).
+# A write target: the file under .claude/ (any ./ or ../ between) or its bare / ./ / ../ name (after a cd).
 P='[^[:space:]|;&]*/'
-X="(($P)?\\.claude/($P)?)?(gate-policy|runner)\\.json"
+X="((($P)?\\.claude/($P)?)|(\\.\\.?/)+)?(gate-policy|runner)\\.json"
 
 # 1. Always.
 has "$G$S(record|answer|approve|reconcile)$W" \
   && block "only the owner's reply on the channel answers a gate — there is no local answer path (gate.mjs record/answer/approve/reconcile are not for a model; reconcile is the owner's, via runner.mjs resume)."
 has "$G$S""expire$W.*--force" && block "closing a gate by hand (expire --force) is the owner's act at the shell."
 has "$R$S-" && ! has "$R$S(--help|-h)$W" && block "runner.mjs takes its verb FIRST — a leading option is refused (it could carry a verb past this guard)."
-has "(^|[^A-Za-z0-9_-])(rm|unlink|mv)([[:space:]][^|;&]*)?(runner/|[[:space:]])(STOP|TAMPERED)([[:space:]|;&]|$)" && block "a round never removes the runner's STOP or TAMPERED file — resume is the owner's act at the shell."
+has "(^|[^A-Za-z0-9_-])(rm|unlink|mv)([[:space:]][^|;&]*)?[[:space:]/](STOP|TAMPERED)([[:space:]|;&)]|$)" && block "a round never removes the runner's STOP or TAMPERED file — resume is the owner's act at the shell."
 has "$R$S""resume$W" && block "runner.mjs resume is the owner's act at the shell (it reviews a state-tampered stop) — print it for the owner instead."
 has "$G" && has '(import|require)[[:space:]]*\(' && block "gate.mjs is a CLI here; inline code that imports it is not a gate path."
 has ">\|?[[:space:]]*[^[:space:]|;&]*$F" && block "pending-gates.md and decision-log.md are projections of the answer store — gate.mjs poll rewrites them; open a gate with gate.mjs open."

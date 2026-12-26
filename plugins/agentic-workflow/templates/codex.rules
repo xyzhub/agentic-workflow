@@ -370,10 +370,11 @@ prefix_rule(
 # covers: tee gate-policy.json, tee runner.json
 # match: tee .claude/gate-policy.json
 # match: tee .claude/runner.json
+# match: tee ./.claude/runner.json
 # not_match: tee .claude/settings.json
 # not_match: cat .claude/runner.json
 prefix_rule(
-    pattern = ["tee", [".claude/gate-policy.json", ".claude/runner.json"]],
+    pattern = ["tee", [".claude/gate-policy.json", ".claude/runner.json", "./.claude/gate-policy.json", "./.claude/runner.json"]],
     decision = "forbidden",
     justification = "`.claude/gate-policy.json` and `.claude/runner.json` say who may answer a gate; a delegated run never rewrites them (`/agentic-workflow:connect approver` prints the owner's `gate.mjs approver --set` line instead).",
 )
@@ -381,10 +382,11 @@ prefix_rule(
 # covers: tee -a gate-policy.json, tee -a runner.json
 # match: tee -a .claude/gate-policy.json
 # match: tee -a .claude/runner.json
+# match: tee -a ./.claude/gate-policy.json
 # not_match: tee -a .claude/settings.json
 # not_match: ls -la .claude
 prefix_rule(
-    pattern = ["tee", "-a", [".claude/gate-policy.json", ".claude/runner.json"]],
+    pattern = ["tee", "-a", [".claude/gate-policy.json", ".claude/runner.json", "./.claude/gate-policy.json", "./.claude/runner.json"]],
     decision = "forbidden",
     justification = "The append form of the rule above: `tee -a` onto who-may-answer is never a delegated run's write; the owner sets the approver at the shell.",
 )

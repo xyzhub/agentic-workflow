@@ -130,10 +130,16 @@ export class GateError extends Error { constructor(code, msg) { super(msg); this
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 const utcSec = (ms) => `${new Date(ms).toISOString().slice(0, 19)}Z`;
 const utcMin = (ms) => new Date(ms).toISOString().slice(11, 16);
-// Characters that can hide, reorder or split what the owner reads (S5 B1r).
-const HIDING_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/;
-const HIDING_G = new RegExp(HIDING_RE.source, 'g');
-const oneLine = (s, max = 200) => String(s ?? '').replace(/[\r\n]+/g, ' ').replace(HIDING_G, '').replace(/"/g, "'").replace(/ · /g, ' - ')
+// Characters that can hide, reorder, split or pad what the owner reads (S5 B1r, S5-fix H1):
+// controls, every Default_Ignorable code point (zero-width, bidi, variation selectors, tag
+// characters, U+034F, U+3164, U+115F/U+1160, U+FFA0, …) and the blank fillers that render as
+// empty space (no-break / en / em / ideographic spaces, U+2800 braille blank, …).
+const HIDING_SRC = '[\\p{Cc}\\p{Default_Ignorable_Code_Point}\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u2800\\u3000]';
+const HIDING_RE = new RegExp(HIDING_SRC, 'u');
+const HIDING_G = new RegExp(HIDING_SRC, 'gu');
+// The blank fillers become one ordinary space in oneLine (the rest of HIDING is deleted).
+const BLANK_G = /[\u00a0\u1680\u2000-\u200a\u202f\u205f\u2800\u3000\u3164\u115f\u1160\uffa0]/gu;
+const oneLine = (s, max = 200) => String(s ?? '').replace(/[\r\n]+/g, ' ').replace(BLANK_G, ' ').replace(HIDING_G, '').replace(/ {3,}/g, ' ').replace(/"/g, "'").replace(/ · /g, ' - ')
   .replace(/\|/g, '/').trim().slice(0, max);
 const stripDot = (s) => String(s).replace(/[.\s]+$/, '');
 const ageText = (ms) => (ms >= HOUR ? `${Math.floor(ms / HOUR)}h` : `${Math.max(1, Math.floor(ms / 60000))}m`);
@@ -684,13 +690,18 @@ const canon = (t) => String(t || '').replace(/^\(delayed \d{1,6}[hm]\) /, '')
   .replace(/^:(octagonal_sign|thread): /gm, (m, k) => `${k === 'thread' ? '🧵' : '🛑'} `)
   .replace(/\s+$/, '');
 const shownForms = (text) => [...new Set([canon(text), canon(unesc(text))])];
-const LINE_MAX = 1000;
-// The 4–5 line shape gateMessage writes: no padding line can push the unit line out of sight.
+// The longest line open writes: a 200-character field + its fixed prefix (l1 also carries the
+// project name, ≤ 64 more); the owner-only l3 may also carry --link (≤ LINK_MAX more).
+const LINE_MAX = 320;
+const LINK_MAX = 400;
+const lineMax = (x, i) => LINE_MAX + (i === 0 ? 64 : 0) + (i === 2 && x.includes('(https://') ? LINK_MAX : 0);
+// The 4–5 line shape gateMessage writes, with no hidden or blank filler and no line long
+// enough to push the unit line (line 5) out of sight.
 export function questionShaped(question) {
-  if (typeof question !== 'string' || HIDING_RE.test(question)) return false;
+  if (typeof question !== 'string' || question.split('\n').some((x) => HIDING_RE.test(x) || / {3}/.test(x))) return false;
   if (/<[^<>\s|]+\|[^<>]*>/.test(canon(question))) return false; // a link label that is not its url hides the url
   const l = question.split('\n');
-  if (l.length < 4 || l.length > 5 || l.some((x) => !x.trim() || x.length > LINE_MAX)) return false;
+  if (l.length < 4 || l.length > 5 || l.some((x, i) => !x.trim() || x.length > lineMax(x, i))) return false;
   return /^🛑 .+ needs your OK: .+\.$/u.test(l[0]) && l[1].startsWith('What it does: ') && l[2].startsWith('If you say yes: ')
     && l[3].startsWith('If you say no: ') && (l.length === 4 || (l[4].startsWith(UNIT_PREFIX) && UNIT_RE.test(l[4].slice(UNIT_PREFIX.length))));
 }
@@ -750,7 +761,7 @@ export async function open(opts, deps = {}) {
   if (!what) throw new GateError(1, '--what "<one line>" is required');
   if (opts.type != null && !TYPES.includes(opts.type)) throw new GateError(1, `--type must be one of ${TYPES.join(', ')}`);
   if (opts.unit != null && !UNIT_RE.test(opts.unit)) throw new GateError(1, '--unit must be one /agentic-workflow:<command> [args] slash command');
-  if (opts.link != null && !/^https:\/\/[^\s"|]+$/.test(opts.link)) throw new GateError(1, '--link must be one https URL');
+  if (opts.link != null && (!/^https:\/\/[^\s"|]+$/.test(opts.link) || opts.link.length > LINK_MAX || HIDING_RE.test(opts.link))) throw new GateError(1, `--link must be one https URL of at most ${LINK_MAX} characters`);
   const { cfg, ap } = loadApprover(cwd);
   const type = opts.type || TYPE_OF[cls];
   // AC-37: an L2 lift is a validation error — nothing written (no row, no outbox).
@@ -764,7 +775,7 @@ export async function open(opts, deps = {}) {
   const nonce = randomBytes(16).toString('hex');
   const msg = gateMessage({ project: cfg.project, id, cls, nonce, what, does: oneLine(opts.does), yes: oneLine(opts.yes), no: oneLine(opts.no), link: opts.link, client: ap.route === 'client', unit: opts.unit || null });
   // S5 B1r: a question that could never bind is a validation error — nothing written.
-  if (!questionShaped(msg.question)) throw new GateError(1, `the question would not bind (each line ≤ ${LINE_MAX} characters, a readable --what, no link label that hides its url)`);
+  if (!questionShaped(msg.question)) throw new GateError(1, `the question would not bind (each line ≤ ${LINE_MAX} characters plus the project name or --link, a readable --what, no link label that hides its url)`);
   // The row BEFORE any send (§12 rule 3): a send that throws leaves the row.
   appendRow(cwd, rowLine({ id, class: cls, type, state: 'open', asked: utcSec(t), route: ap.route, nonce, msgs: [], unit: opts.unit || '', what, answerer }));
   const sd = stateDir(cwd);

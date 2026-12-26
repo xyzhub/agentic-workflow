@@ -2784,6 +2784,14 @@ const CLOSING_NONE_DUE = {
   const st5ok = ['cat .git/agentic-workflow/runner/STOP', `${RN} stop --reason owner`, 'rm -rf build/STOPPED'].map((c) => [c, gg(c, UN)]);
   check('S5 gate guard: rm / mv of the runner\'s STOP or TAMPERED file → BLOCKED, attended too (a session never un-pauses the runner); reading STOP, runner.mjs stop and an unrelated STOPPED path → silent',
     st5.every(([, x]) => blocked(x)) && st5ok.every(([, x]) => silent(x)), [...st5, ...st5ok].map(([c, x]) => `${c}: ${why2(x)}`).join(' | '));
+  const s1 = ['rm ./STOP', 'rm runner/./STOP', '(cd runner; rm STOP)', 'rm -f "$SD/STOP" "$SD/TAMPERED"'].map((c) => [c, gg(c)]);
+  const s1ok = ['cat runner/STOP', 'rm STOPWATCH.md'].map((c) => [c, gg(c)]);
+  check('S5-fix S1 gate guard: rm ./STOP / rm runner/./STOP / (cd runner; rm STOP) / rm -f "$SD/STOP" "$SD/TAMPERED" → each BLOCKED; cat runner/STOP and rm STOPWATCH.md → silent',
+    s1.every(([, x]) => blocked(x)) && s1ok.every(([, x]) => silent(x)), [...s1, ...s1ok].map(([c, x]) => `${c}: ${why2(x)}`).join(' | '));
+  const s2 = ['cd .claude && echo x > ./runner.json', 'cd .claude && tee ./runner.json', "cd .claude && sed -i '' s/a/b/ ./gate-policy.json", 'cd .claude && cp /tmp/f ./runner.json', 'cd .claude/x && mv /tmp/f ../runner.json'].map((c) => [c, gg(c, UN)]);
+  const s2ok = ['cp ./runner.json /tmp/x', 'cat ./runner.json > /tmp/x'].map((c) => [c, gg(c, UN)]);
+  check('S5-fix S2 gate guard: unattended > / tee / sed -i / cp-to / mv onto ./runner.json, ./gate-policy.json or ../runner.json → each BLOCKED; cp ./runner.json /tmp/x and a redirect of its contents → silent',
+    s2.every(([, x]) => blocked(x)) && s2ok.every(([, x]) => silent(x)), [...s2, ...s2ok].map(([c, x]) => `${c}: ${why2(x)}`).join(' | '));
   const rd5 = ['cp .claude/runner.json /tmp/x', 'cp .claude/runner.json /tmp/x && echo ok', 'cat .claude/runner.json > /tmp/x', 'echo hi > src/runner.json'].map((c) => [c, gg(c, UN)]);
   check('S5 gate guard: unattended cp FROM .claude/runner.json, a redirect of its contents elsewhere and a write of another runner.json → silent (no false block)',
     rd5.every(([, x]) => silent(x)), rd5.filter(([, x]) => !silent(x)).map(([c, x]) => `${c}: ${why2(x)}`).join(' | '));

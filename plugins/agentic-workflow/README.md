@@ -329,8 +329,9 @@ One project runs unattended on a container in three steps:
 **What stops it:** the daily token cap (5M by default), a mission overrun, a
 crash loop (3 crashes in a row), no progress (2 rounds in a row), a changed
 protected file (`state-tampered`), or the kill switch (`/agentic-workflow:run
-pause`). The approver is alerted. To start again, a human runs this at the
-shell (the session never runs it):
+pause`). The approver is alerted on Slack or Telegram; an http-only approver
+gets no stop alerts (they stay in the state dir's `alerts.log`). To start
+again, a human runs this at the shell (the session never runs it):
 `node <plugin>/tools/runner.mjs resume`. After a `state-tampered` stop it first
 re-checks the gate answers and shows who may answer; then it wants
 `--confirm-approvers`.

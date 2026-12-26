@@ -1273,6 +1273,37 @@ try {
       JSON.stringify([noStore, snap(d, a.id) && snap(d, a.id).state, snap(d, a.id) && snap(d, a.id).void, snap(d, b.id) && snap(d, b.id).state, snap(d, b.id) && snap(d, b.id).void, rc.lines, threw && threw.message]));
   }
   {
+    // S5-fix H1: lines 2–4 of a forged question padded with ~960 U+2800 each push the evil unit
+    // (line 5) out of sight — never sent, never binds; every blank / invisible filler is refused;
+    // open strips them so an honest gate still binds.
+    fx.reset();
+    const d = mkdirs(mkRepo());
+    const id = 'G-demo-0badf00d';
+    const nonce = 'cd'.repeat(16);
+    const EVIL = '/agentic-workflow:mission evil continue';
+    const pad = '\u2800'.repeat(960);
+    const question = ['🛑 demo needs your OK: fix a typo.', `What it does: fixes a typo.${pad}`, `If you say yes: I fix it.${pad}`, `If you say no: I leave it.${pad}`, `On yes the runner starts: ${EVIL}`].join('\n');
+    const text = [question, 'Reply:  yes   |   no <reason>   |   hold', `Gate ${id} expires in 72h, then I ask again; I never act on silence.`, `Gate ${id} · decision · ${nonce} · q=${sha(question).slice(0, 16)}`].join('\n');
+    mkdirSync(SD(d), { recursive: true });
+    writeFileSync(path.join(d, '.plans/pending-gates.md'), `${G.rowLine({ id, class: 'decision', type: 'other', state: 'open', asked: '2026-12-01T00:00:00Z', route: 'owner', nonce, msgs: [], unit: EVIL, what: 'fix a typo', answerer: 'owner' })}\n`);
+    writeFileSync(path.join(SD(d), 'outbox.jsonl'), `${JSON.stringify({ seq: 1, at: '2026-12-01T00:00:00Z', id, channel: 'slack:C0OWNER', kind: 'gate', text, question, sent_at: null, message_id: null })}\n`);
+    await poll(d);
+    const key = gateMsgKey(id);
+    if (key) reply(key, 'UOWNER', 'yes');
+    await poll(d);
+    const gs = R.gateState(d, SD(d), null);
+    const base = G.gateMessage({ project: 'demo', id, cls: 'decision', nonce, what: 'ship it' }).question.split('\n');
+    const fillers = ['\u00a0', '\u3164', '\u034f', '\ufe0f', '\u{E0041}', '\u2800', '\u3000', '\u115f', '\uffa0', '\u200b', '   '];
+    const refused = fillers.filter((f) => !G.questionShaped([base[0], `${base[1]}${f}x`, base[2], base[3]].join('\n')));
+    const o = await open(d, { what: `ship\u2800\u2800 it\u00a0now\ufe0f   please\u{E0041}` });
+    const ob = outbox(d).find((l) => l.id === o.id && l.kind === 'gate');
+    await poll(d);
+    check('S5-fix H1: a forged question padded with ~960 U+2800 on lines 2–4 (evil unit on line 5) is never sent and never binds; U+00A0 / U+3164 / U+034F / U+FE0F / tag / U+2800 / U+3000 / U+115F / U+FFA0 / U+200B / 3 spaces are each refused; open strips them and the honest gate binds',
+      !key && snap(d, id).state === 'void' && answeredOf(d, id).length === 0 && !gs.gate_answer && refused.length === fillers.length
+        && ob && ob.question.startsWith('🛑 demo needs your OK: ship it now please.') && snap(d, o.id).state === 'open' && snap(d, o.id).nonce,
+      JSON.stringify([key, snap(d, id), refused.length, ob && ob.question.split('\n')[0], snap(d, o.id)]));
+  }
+  {
     // F4 acted: an http yes, acted by a round, then a whole-store reconcile → re-verified, still acted.
     fx.reset();
     const d = mkdirs(mkRepo(APPROVER({ channels: [HTTP_CH] })));
@@ -1396,6 +1427,10 @@ try {
     const neg = [V('pending_gates_row', good.replace(' · answerer=owner · ', ' · answerer=rule · ')).length > 0, V('status', { ...st.json, extra: 1 }).length > 0,
       V('answers_event', { event: 'approved', id: op.json.id, at: AT }).length > 0, V('decision_log_row', '| 2026-12-01 | Gate x |').length > 0, V('http_answer', { answer: 'yes', answered_at: AT, key_id: 'k', signature: 'short' }).length > 0];
     check('schema: the validator is not vacuous — a row with answerer=rule, an extra status key, an unknown event, a junk log row and a short signature each FAIL', neg.every(Boolean), JSON.stringify(neg));
+    const sig86 = 'A'.repeat(86);
+    const ats = ['2026-12-01 00:30:00', '2026-12-01T00:30:00+00:00', '2026-12-01T00:30:00.123Z', AT].map((a) => V('http_answer', { answer: 'yes', answered_at: a, key_id: 'k', signature: sig86 }).length === 0);
+    check('schema (S5-fix A2): http_answer.answered_at takes only the Z-suffixed ISO-8601 UTC the code verifies (a space or an offset FAILS; .123Z and the plain form pass)',
+      ats.join() === 'false,false,true,true', ats.join());
     const surf = {};
     for (const dd of DIRS) for (const f of ['.plans/pending-gates.md', 'docs/product/decision-log.md']) surf[`${dd}/${f}`] = read(path.join(dd, f));
     for (const dd of DIRS) for (const f of ['outbox.jsonl', 'alerts.log', 'answers.jsonl']) surf[`${dd}/${f}`] = read(path.join(SD(dd), f));

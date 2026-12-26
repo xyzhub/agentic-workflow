@@ -66,10 +66,16 @@ has no tags — each version-stamped commit on `main` IS the release.
   bar is the time the runner recorded it.
 - A forged `acted` after the begin-time baseline is voided at reconcile; a
   re-verified http answer keeps its `acted` (no second launch).
-- `gate.mjs expire` refuses unknown options. The guard blocks `>|`, bare-name
-  and `./` / `../` writes to `runner.json` / `gate-policy.json`, and `rm` of
-  the runner's STOP / TAMPERED; it allows copying FROM them. `gate.mjs status`
-  warns when no Slack / Telegram owner channel exists (http only: no stop alerts).
+- `gate.mjs expire` refuses unknown options, and the guard blocks `expire …
+  --force` with anything between (a flag spelled through a shell variable,
+  `expire $F`, stays a stated limit: the guard reads command text). Always:
+  `rm` / `mv` of the runner's STOP or TAMPERED file, in any path spelling.
+  Unattended: `>` / `>|` / `>>` / `tee` / `sed -i` / `cp` / `mv` / `ln` onto
+  `runner.json` or `gate-policy.json` under `.claude/`, or as a bare, `./` or
+  `../` name after a `cd`; copying FROM them stays open. Blank or invisible
+  filler characters are refused in a gate question and stripped by `open`.
+  `gate.mjs status` warns when no Slack / Telegram owner channel exists (http
+  only: no stop alerts).
 - Every configured channel token is scrubbed by value from gate output and
   alerts, whatever its env var is named.
 ### Deferred
