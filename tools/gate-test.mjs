@@ -1252,6 +1252,27 @@ try {
       JSON.stringify({ honestOk, bad }));
   }
   {
+    // B1r, the honest side: a `what` with a <https://…> link or a literal `&amp;` still binds and
+    // answers (both sides normalised); open never writes the store; a question that could never
+    // bind is refused at open with nothing written.
+    fx.reset();
+    const d = mkdirs(mkRepo());
+    const a = await open(d, { what: 'see <https://example.com/x>', unit: '/agentic-workflow:mission demo continue' });
+    const b = await open(d, { what: 'merge A &amp; B' });
+    const noStore = !existsSync(path.join(SD(d), 'answers.jsonl'));
+    await poll(d);
+    reply(gateMsgKey(a.id), 'UOWNER', 'yes');
+    reply(gateMsgKey(b.id), 'UOWNER', 'yes');
+    await poll(d);
+    const rc = await G.reconcile({ cwd: d, baseline: null, dryRun: true, baseUrl: BASE, now: clock, env: ENV });
+    const rows0 = read(path.join(d, '.plans/pending-gates.md'));
+    let threw = null;
+    try { await open(d, { what: 'long link', class: 'deploy', link: `https://example.com/${'x'.repeat(1100)}` }); } catch (e) { threw = e; }
+    check('S5 B1r: an honest `what` with a <https://…> link or a literal &amp; binds and answers (and survives a reconcile re-read); `open` writes no answer store; an unbindable question (a 1,100-char link) is refused at open, exit 1, no row',
+      noStore && snap(d, a.id).state === 'answered' && snap(d, b.id).state === 'answered' && rc.voids.length === 0 && threw && threw.code === 1 && read(path.join(d, '.plans/pending-gates.md')) === rows0,
+      JSON.stringify([noStore, snap(d, a.id) && snap(d, a.id).state, snap(d, a.id) && snap(d, a.id).void, snap(d, b.id) && snap(d, b.id).state, snap(d, b.id) && snap(d, b.id).void, rc.lines, threw && threw.message]));
+  }
+  {
     // F4 acted: an http yes, acted by a round, then a whole-store reconcile → re-verified, still acted.
     fx.reset();
     const d = mkdirs(mkRepo(APPROVER({ channels: [HTTP_CH] })));
@@ -1317,6 +1338,25 @@ try {
       heldAt === '2026-12-01T00:10:00Z' && s1 === 'hold' && s2 === 'hold' && snap(d, o.id).state === 'answered' && answeredOf(d, o.id).length === 1 && outbox(d).some((l) => /a yes signed at or before that time does not count/.test(l.text || ''))
         && !rc.voids.some((v) => v.event === 'answered'), JSON.stringify([heldAt, s1, s2, snap(d, o.id).state, rc.lines]));
     NOW = Date.parse('2026-12-01T00:00:00Z');
+  }
+  {
+    // An http-only owner gets no stop alerts: `gate.mjs status` says so; a Slack owner channel silences it.
+    const st = (approver) => { const d = mkdirs(mkRepo(approver)); return spawnSync(process.execPath, [GATE, 'status'], { cwd: d, encoding: 'utf8', env: { ...process.env } }); };
+    const h = st(APPROVER({ channels: [HTTP_CH] }));
+    const s2 = st(APPROVER());
+    check('S5: `gate.mjs status` warns when no Slack / Telegram owner channel exists (http only: stop alerts reach only alerts.log); with a Slack owner channel it does not',
+      h.status === 0 && /no Slack or Telegram owner channel/.test(h.stdout) && s2.status === 0 && !/owner channel/.test(s2.stdout) && G.alertGap(mkdirs(mkRepo(APPROVER({ channels: [] })))) === null, `${h.stdout} || ${s2.stdout}`);
+  }
+  {
+    // A channel token whose env NAME does not match the redact name pattern is still scrubbed.
+    const PLAIN = 'plainvalue-0123456789';
+    G.CHANNELS.leaky = { ...G.CHANNELS.slack, name: 'leaky', send: async (c) => { throw new Error(`boom ${c.token}`); } };
+    const d = mkdirs(mkRepo(APPROVER({ channels: [{ kind: 'leaky', token_env: 'GT_PLAIN', chat_env: 'GT_CHAT', route: 'owner' }] })));
+    const o = await G.open({ class: 'decision', what: 'leak check' }, deps(d, { env: { ...ENV, GT_PLAIN: PLAIN } }));
+    await G.poll(deps(d, { env: { ...ENV, GT_PLAIN: PLAIN } }));
+    check('S5: a channel token held in an env var whose NAME matches no secret pattern (GT_PLAIN) is scrubbed by value from the open line, the poll errors and alerts.log',
+      o.line.includes('[redacted]') && !o.line.includes(PLAIN) && !alerts(d).includes(PLAIN) && /\[redacted\]/.test(alerts(d)), `${o.line} || ${alerts(d)}`);
+    delete G.CHANNELS.leaky;
   }
   {
     // B3r: expire refuses any option but --force (an unknown option is never skipped).

@@ -128,7 +128,9 @@ not secrets; tokens stay in env, by NAME.
    chat_env }` (set up above), or the generic `http` channel `{ kind: "http",
    route, url_env, token_env, owner_keys, client_keys }` whose keys are
    `{ id, ed25519 }` public keys — an answer counts only when signed by one
-   (`node ${CLAUDE_PLUGIN_ROOT}/tools/gate.mjs --help`).
+   (`node ${CLAUDE_PLUGIN_ROOT}/tools/gate.mjs --help`). An http channel
+   carries no alerts: with no Slack / Telegram `owner` channel, stop alerts
+   land only in the state dir's `alerts.log` (`gate.mjs status` warns).
 2. **Ids** — `owner_ids`; for `client` also `client_ids` and `client_may`
    (`decision`, `staging-merge` only: production merge, deploy, spend and
    publish stay the owner's).

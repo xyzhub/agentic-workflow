@@ -147,6 +147,13 @@ The profile is load-bearing and written once — verify it still tells the truth
   `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW` vs the window this session runs under
   (`$CLAUDE_CODE_AUTO_COMPACT_WINDOW`, which `hl_threshold` reads first).
   Mismatch → 🟡, fix once: restart the session, or type `/autocompact 200000`.
+- **Runner** (only if `.claude/runner.json` exists): valid JSON, else 🔴;
+  `jq` on PATH, else 🔴 (rounds stop `75 creds-missing jq`); a login —
+  `claude -p` refused → 🔴 "not logged in" (skipped under `auth: external`);
+  token and signing key by NAME only — `git identity show` on macOS; on Linux
+  the `git config user.signingkey` path and whether `GH_TOKEN` is set, never a
+  value; state dir mode 0700, else 🔴; the last `round:` line and open gates
+  (`runner.mjs status`, `gate.mjs status` — its no-alert-channel warning → 🟡).
 
 ## 4. `fix` mode (explicit opt-in — mechanical, local, free repairs only)
 

@@ -47,7 +47,10 @@ and one `round:` line, so its own context stays small. Runner in Bash below:
    zero turns while idle. Its exit wakes you: `0` → back to 1; `40` → step 5.
 5. On `30`, `40` or `75` → ONE plain line to the owner (the stop lines below,
    or the runner's own `stop:` line), print the `resume` shell line, and END.
-   STOP is already on disk; nothing runs until the human resumes.
+   STOP is already on disk; nothing runs until the human resumes. **Except
+   `stop: 40 busy …`**: a round still holds the lock (say, `wait --max 540`
+   ran out while it ran) — that is not a STOP. Run `runner.mjs wait --max
+   540` in the foreground again, and repeat while the lock is live.
 6. When `round` exits `0`, `1` (crashed) or `21` (the handoff gate ended the
    child) → back to 1. The runner's counters and backoff decide what happens
    next (three crashes or three `21`s in a row stop it with `30`). An exit `1`
@@ -83,9 +86,11 @@ same probe row saw a 600 s foreground call return cleanly).
   -u +%Y-%m-%dT%H:%M:%SZ`, `git rev-parse [--path-format=absolute] --git-path
   agentic-workflow/session-handoff.md` and `git branch --show-current` — so
   `next`, `round`, `wait`, `status`, `stop`, `pause` and the heredoc note are
-  all denied, lock or no lock. On the FIRST such denial, do not retry (each
-  denial counts toward the gate's stop): end your turn at once and print, for
-  the owner to run at their shell,
+  all denied, lock or no lock. Ignore the gate's hint to run
+  `/agentic-workflow:handoff`: this command has no Write tool. On the FIRST
+  such denial, do not retry (each denial counts toward the gate's stop) — and
+  that holds on every later wake too: a wake after it runs nothing. End your
+  turn at once and print, for the owner to run at their shell,
   `node ${CLAUDE_PLUGIN_ROOT}/tools/runner.mjs stop` (or `… pause`) and
   `node ${CLAUDE_PLUGIN_ROOT}/tools/runner.mjs resume` (refused while a round
   holds the lock). The owner starts `/agentic-workflow:run` again.

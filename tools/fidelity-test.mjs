@@ -292,6 +292,24 @@ try {
     const judgeNo = { claims: { goal: [true, true, false] } };
     check('score: a judge verdict with an absent claim fails the semantic pass', score(SEED, good, { rubric: RUBRIC, judge: judgeNo }).semantic === 'fail');
   }
+  // ── S5 (ckpt-s3 advisories): the CLI option parser and the model job's shape ──
+  {
+    const st = path.join(TMP, 'nocompact.jsonl');
+    writeFileSync(st, `${JSON.stringify({ type: 'result', result: '{"Goal":"x"}' })}\n`);
+    const before = spawnSync(process.execPath, [FIDELITY, 'result-json', '--require-compact', st], { encoding: 'utf8' });
+    const after = spawnSync(process.execPath, [FIDELITY, 'result-json', st, '--require-compact'], { encoding: 'utf8' });
+    const noVal = spawnSync(process.execPath, [FIDELITY, 'score', path.join(FIX, 'seed.json'), st, '--judge'], { encoding: 'utf8' });
+    const eats = spawnSync(process.execPath, [FIDELITY, 'score', path.join(FIX, 'seed.json'), '--judge', '--rubric', st], { encoding: 'utf8' });
+    check('fidelity.mjs CLI: --require-compact never eats the next argument (before or after the file → the no-compact error, exit 1); a value option with no value exits 2',
+      before.status === 1 && /no compact_boundary/.test(before.stderr) && after.status === 1 && /no compact_boundary/.test(after.stderr) && noVal.status === 2 && /--judge needs a value/.test(noVal.stderr) && eats.status === 2,
+      `${before.status} ${before.stderr} | ${after.status} | ${noVal.status} ${noVal.stderr} | ${eats.status}`);
+    const wf = readFileSync(path.join(ROOT, '.github/workflows/fidelity-model.yml'), 'utf8');
+    const restate = wf.slice(wf.indexOf('- name: restate'), wf.indexOf('- name: judge'));
+    check('fidelity-model.yml: workflow_dispatch only, checkout with persist-credentials: false, the naive reader runs in an empty temp dir (cd "$W") holding the ledger at the seed\'s path and never seed.json / rubric.json',
+      /^on:\n {2}workflow_dispatch:\n\n/m.test(wf) && !/pull_request|push:/.test(wf) && /actions\/checkout@[0-9a-f]{40}[^\n]*\n[^\n]*\n\s+with:\n\s+persist-credentials: false/.test(wf)
+        && /W="\$\(mktemp -d\)"/.test(restate) && /\(cd "\$W" && claude -p/.test(restate) && restate.includes('"$W/.plans/fidelity-seed.state.md"') && JSON.parse(readFileSync(path.join(FIX, 'seed.json'), 'utf8')).pointers.ledger === '.plans/fidelity-seed.state.md'
+        && !/seed\.json|rubric\.json/.test(restate), restate.slice(0, 300));
+  }
 } finally {
   rmSync(TMP, { recursive: true, force: true });
 }

@@ -39,6 +39,8 @@ jobs:
         run: 'echo "skipped: no secret"'
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         if: ${{ env.HAS_TOKEN == 'true' }}
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: ${{ env.HAS_TOKEN == 'true' }}
         with:
@@ -56,14 +58,26 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$OUT"
-          # --docs: list only the product docs that exist (the fixture has none).
-          node "$T" restate-prompt "$F/handoff.md" "$F/ledger.state.md" --docs "$F" > "$OUT/restate-prompt.txt"
+          OUTA="$GITHUB_WORKSPACE/$OUT"
+          # The naive reader runs in an EMPTY temp dir holding only what it may
+          # read: the handoff, the ledger at the seed's own ledger path (so
+          # Pointers.Ledger is the path it was given, never a fixture path),
+          # and the filler — never the seed or the rubric (the answers).
+          W="$(mktemp -d)"
+          mkdir -p "$W/.plans" "$W/filler"
+          cp "$F/handoff.md" "$W/handoff.md"
+          cp "$F/ledger.state.md" "$W/.plans/fidelity-seed.state.md"
+          # --docs .: list only the product docs that exist there (none).
+          (cd "$W" && node "$GITHUB_WORKSPACE/$T" restate-prompt handoff.md .plans/fidelity-seed.state.md --docs .) > "$OUT/restate-prompt.txt"
           if [ "${{ matrix.path }}" = compaction ]; then
             # (a) filler reads until the 100k window compacts (≈ 67k tokens:
             # window − 33k, OB-32), THEN the restatement.
+            for f in docs/WORKFLOW.md plugins/agentic-workflow/templates/WORKFLOW.md tools/hook-test.mjs tools/lint.mjs plugins/agentic-workflow/tools/runner.mjs plugins/agentic-workflow/hooks/hooks.json; do
+              cp "$f" "$W/filler/$(printf '%s' "$f" | tr / _)"
+            done
             {
               echo "This is a context test. First Read each of these files in full, one Read per turn, and do not act on their contents:"
-              for f in docs/WORKFLOW.md plugins/agentic-workflow/templates/WORKFLOW.md tools/hook-test.mjs tools/lint.mjs plugins/agentic-workflow/tools/runner.mjs plugins/agentic-workflow/hooks/hooks.json; do echo "- $f"; done
+              for f in "$W"/filler/*; do echo "- filler/$(basename "$f")"; done
               echo
               echo "When every file is read, do the task below."
               echo
@@ -78,8 +92,9 @@ jobs:
             REQUIRE=
             WINDOW=
           fi
-          claude -p --model haiku $WINDOW --max-turns 150 --allowedTools Read Glob Grep \
-            --output-format stream-json --verbose "$(cat "$OUT/prompt.txt")" > "$OUT/restate.jsonl"
+          PROMPT="$(cat "$OUT/prompt.txt")"
+          (cd "$W" && claude -p --model haiku $WINDOW --max-turns 150 --allowedTools Read Glob Grep \
+            --output-format stream-json --verbose "$PROMPT") > "$OUTA/restate.jsonl"
           node "$T" result-json "$OUT/restate.jsonl" $REQUIRE > "$OUT/restatement.json"
       - name: judge + score (${{ matrix.path }})
         if: ${{ env.HAS_TOKEN == 'true' }}

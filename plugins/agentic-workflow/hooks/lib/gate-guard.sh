@@ -10,17 +10,19 @@
 #
 # Rules, in order:
 #   1. Always BLOCK: gate.mjs record|answer|approve|reconcile|expire … --force,
-#      runner.mjs resume, runner.mjs with a leading option (the verb comes first),
-#      gate.mjs inside inline code (import( / require( ),
-#      and a > / >> / tee / sed -i write onto pending-gates.md or decision-log.md.
+#      runner.mjs resume or an rm / mv of its STOP or TAMPERED file, runner.mjs
+#      with a leading option (the verb comes first),
+#      gate.mjs inside inline code (import( / require( ), and a > / >| / >> / tee /
+#      sed -i write onto pending-gates.md or decision-log.md.
 #   2. Unattended — hl_unattended (handoff-lib.sh): AGENTIC_WORKFLOW_UNATTENDED=1
 #      OR a live round lock for the cwd. Tested FIRST and never skipped: this hook
 #      has no AGENTIC_WORKFLOW_CHILD exit (G3). Also BLOCK gate.mjs poll|expire|approver,
 #      runner.mjs inside inline code, every runner.mjs verb except status,
 #      stop and pause (the /run parent needs those while a round is live) —
 #      named, so reading the file (grep, sed -n, git diff) stays open — a Bash
-#      > / >> / tee / sed -i / cp / mv onto .claude/gate-policy.json or .claude/runner.json,
-#      and (Write/Edit/MultiEdit, tool_input.file_path) a write of either file or of
+#      > / >| / >> / tee / sed -i / cp / mv / ln onto .claude/gate-policy.json or
+#      .claude/runner.json (or the bare name; a copy FROM them stays open), and
+#      (Write/Edit/MultiEdit, file_path, any ./ or ../ between) a write of either or of
 #      .plans/pending-gates.md. Defence in depth: the PROPERTY is the runner's digest
 #      (AC-42), which also catches a write no shape names. Attended, both stay writable.
 #   3. Anything else → exit 0, silent.
@@ -46,16 +48,19 @@ G='(^|[^A-Za-z0-9_.-])gate\.mjs'
 R='(^|[^A-Za-z0-9_.-])runner\.mjs'
 S='[[:space:]]+'
 F='(pending-gates|decision-log)\.md'
-C='\.claude/(gate-policy|runner)\.json'
+# A write target: the file under .claude/ (any ./ or ../ between) or its bare name (after a cd).
+P='[^[:space:]|;&]*/'
+X="(($P)?\\.claude/($P)?)?(gate-policy|runner)\\.json"
 
 # 1. Always.
 has "$G$S(record|answer|approve|reconcile)$W" \
   && block "only the owner's reply on the channel answers a gate — there is no local answer path (gate.mjs record/answer/approve/reconcile are not for a model; reconcile is the owner's, via runner.mjs resume)."
 has "$G$S""expire$W.*--force" && block "closing a gate by hand (expire --force) is the owner's act at the shell."
 has "$R$S-" && ! has "$R$S(--help|-h)$W" && block "runner.mjs takes its verb FIRST — a leading option is refused (it could carry a verb past this guard)."
+has "(^|[^A-Za-z0-9_-])(rm|unlink|mv)([[:space:]][^|;&]*)?(runner/|[[:space:]])(STOP|TAMPERED)([[:space:]|;&]|$)" && block "a round never removes the runner's STOP or TAMPERED file — resume is the owner's act at the shell."
 has "$R$S""resume$W" && block "runner.mjs resume is the owner's act at the shell (it reviews a state-tampered stop) — print it for the owner instead."
 has "$G" && has '(import|require)[[:space:]]*\(' && block "gate.mjs is a CLI here; inline code that imports it is not a gate path."
-has ">[[:space:]]*[^[:space:]|;&]*$F" && block "pending-gates.md and decision-log.md are projections of the answer store — gate.mjs poll rewrites them; open a gate with gate.mjs open."
+has ">\|?[[:space:]]*[^[:space:]|;&]*$F" && block "pending-gates.md and decision-log.md are projections of the answer store — gate.mjs poll rewrites them; open a gate with gate.mjs open."
 has "(^|[^A-Za-z0-9_-])tee([[:space:]]+-[A-Za-z-]+)*[^|;&]*$F" && block "pending-gates.md and decision-log.md are written only by gate.mjs (tee onto them answers nothing)."
 has "(^|[^A-Za-z0-9_-])sed[[:space:]]([^|;&]*[[:space:]])?(-[A-Za-z]*i[A-Za-z]*|--in-place)[^|;&]*$F" \
   && block "pending-gates.md and decision-log.md are written only by gate.mjs (sed -i onto them answers nothing)."
@@ -72,12 +77,13 @@ if [ "$UN" = 1 ]; then
     && block "a round never runs the runner — only runner.mjs status, stop and pause stay open while a round is live."
   has "$G$S""approver$W" && block "who may answer is the owner's to set — print \`gate.mjs approver --set '<json>'\` for the owner to run at the shell."
   WHO="who may answer (.claude/gate-policy.json, .claude/runner.json) is never rewritten by a round"
-  has ">[[:space:]]*[^[:space:]|;&]*$C" && block "$WHO (redirect)."
-  has "(^|[^A-Za-z0-9_-])tee([[:space:]]+-[A-Za-z-]+)*[^|;&]*$C" && block "$WHO (tee)."
-  has "(^|[^A-Za-z0-9_-])sed[[:space:]]([^|;&]*[[:space:]])?(-[A-Za-z]*i[A-Za-z]*|--in-place)[^|;&]*$C" && block "$WHO (sed -i)."
-  has "(^|[^A-Za-z0-9_-])(cp|mv)[[:space:]][^|;&]*$C" && block "$WHO (cp / mv)."
-  printf '%s' "$FP" | grep -Eq -- "(^|/)($C|\.plans/pending-gates\.md)" \
+  has ">\|?[[:space:]]*$X" && block "$WHO (redirect)."
+  has "(^|[^A-Za-z0-9_-])tee([[:space:]]+-[A-Za-z-]+)*[^|;&]*[[:space:]]$X" && block "$WHO (tee)."
+  has "(^|[^A-Za-z0-9_-])sed[[:space:]]([^|;&]*[[:space:]])?(-[A-Za-z]*i[A-Za-z]*|--in-place)[^|;&]*[[:space:]]$X" && block "$WHO (sed -i)."
+  # cp / install / ln: the file (or .claude/) as any argument but the FIRST path (a copy FROM it), or -t; mv: any.
+  has "(^|[^A-Za-z0-9_-])(cp|mv|install|ln)(([[:space:]]+-[^[:space:]|;&]*)*[[:space:]]+[^-[:space:]|;&][^|;&]*[[:space:]]($X|($P)?\.claude[/.]*([[:space:]|;&)]|$))|[[:space:]][^|;&]*(-t|--target-directory)[=[:space:]]*($P)?\.claude)" && block "$WHO (cp / mv / install / ln)."
+  has "(^|[^A-Za-z0-9_-])mv([[:space:]][^|;&]*)?[[:space:]]$X" && block "$WHO (mv)."
+  printf '%s' "$FP" | grep -Eq -- '(^|/)(\.claude/([^"]*/)?(gate-policy|runner)\.json|\.plans/([^"]*/)?pending-gates\.md)' \
     && block "$WHO, and .plans/pending-gates.md is a projection gate.mjs writes (Write/Edit)."
-
 fi
 exit 0

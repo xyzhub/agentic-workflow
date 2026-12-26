@@ -2757,7 +2757,7 @@ const CLOSING_NONE_DUE = {
   r = gg(`${GT} record G-demo-0badc0de yes`, NOUN, { bin: { jq: false } }); check('S4 gate guard: jq missing → the raw event JSON is matched, gate.mjs record still BLOCKED', blocked(r), why2(r));
   // ── S4b (AC-39): who may answer — unattended only; the digest (AC-42) is the property.
   const GW = 'gate guard (AC-39';
-  const gw = (tool, file_path, env = NOUN) => runHook({ event: 'PreToolUse', desc: GW, git: true, input: { tool_name: tool, tool_input: { file_path, content: '{}', old_string: 'a', new_string: 'b' } }, env });
+  const gw = (tool, file_path, env = NOUN, extra = {}) => runHook({ event: 'PreToolUse', desc: GW, git: true, input: { tool_name: tool, tool_input: { file_path, content: '{}', old_string: 'a', new_string: 'b' } }, env, ...extra });
   const cfgWrites = ['echo {} > .claude/gate-policy.json', 'echo {} >> .claude/runner.json', 'printf x | tee .claude/runner.json', "sed -i '' s/a/b/ .claude/gate-policy.json", 'cp /tmp/forged.json .claude/runner.json', 'mv /tmp/forged.json .claude/gate-policy.json'];
   const cw = cfgWrites.map((c) => [c, gg(c, UN)]);
   check('S4b gate guard: unattended Bash write (> / >> / tee / sed -i / cp / mv) to .claude/gate-policy.json and .claude/runner.json → each BLOCKED', cw.every(([, x]) => blocked(x)), cw.filter(([, x]) => !blocked(x)).map(([c, x]) => `${c}: ${why2(x)}`).join(' | '));
@@ -2776,6 +2776,17 @@ const CLOSING_NONE_DUE = {
   r = gg(`${GT} approver --set '{"route":"owner"}'`, UN); check('S4b gate guard: unattended gate.mjs approver → BLOCKED (the owner\'s shell line)', blocked(r), why2(r));
   const rd = [gg('cat .claude/runner.json && jq .approver .claude/gate-policy.json', UN), gw('Write', 'docs/notes.md', UN)];
   check('S4b gate guard: unattended reads of the config files and a Write elsewhere → silent', rd.every(silent), rd.map(why2).join(' | '));
+  const sh5 = ['echo {} >| .claude/runner.json', 'echo x >| .plans/pending-gates.md', 'cd .claude && cp x runner.json', 'cp x .claude/./runner.json', 'cp x .claude/', 'cp -t .claude x', 'mv .claude/runner.json /tmp/x', 'ln -sf /tmp/f .claude/gate-policy.json', 'tee .claude/../.claude/runner.json', 'cp /tmp/f .claude/runner.json 2>/dev/null', 'cp /tmp/f .claude/runner.json\necho done', 'cp /tmp/f .claude/runner.json > /dev/null']
+    .map((c) => [c, gg(c, UN)]).concat([['Write .claude/./runner.json', gw('Write', '/x/p/.claude/./runner.json', UN)], ['Edit .claude/a/../gate-policy.json (no jq)', gw('Edit', '/x/p/.claude/a/../gate-policy.json', UN, { bin: { jq: false } })]]);
+  check('S5 gate guard: unattended >| / cd .claude && cp x runner.json / cp to .claude/./runner.json or .claude/ or -t .claude / mv away / ln / tee via ../ / cp with a trailing redirect or a second line / a Write to .claude/./runner.json (and an Edit via a/.. with no jq) → each BLOCKED',
+    sh5.every(([, x]) => blocked(x)), sh5.filter(([, x]) => !blocked(x)).map(([c, x]) => `${c}: ${why2(x)}`).join(' | '));
+  const st5 = ['rm .git/agentic-workflow/runner/STOP', 'cd .git/agentic-workflow/runner && rm STOP', 'mv .git/agentic-workflow/runner/TAMPERED /tmp/'].map((c) => [c, gg(c, UN)]).concat([['attended rm STOP', gg('rm .git/agentic-workflow/runner/STOP')]]);
+  const st5ok = ['cat .git/agentic-workflow/runner/STOP', `${RN} stop --reason owner`, 'rm -rf build/STOPPED'].map((c) => [c, gg(c, UN)]);
+  check('S5 gate guard: rm / mv of the runner\'s STOP or TAMPERED file → BLOCKED, attended too (a session never un-pauses the runner); reading STOP, runner.mjs stop and an unrelated STOPPED path → silent',
+    st5.every(([, x]) => blocked(x)) && st5ok.every(([, x]) => silent(x)), [...st5, ...st5ok].map(([c, x]) => `${c}: ${why2(x)}`).join(' | '));
+  const rd5 = ['cp .claude/runner.json /tmp/x', 'cp .claude/runner.json /tmp/x && echo ok', 'cat .claude/runner.json > /tmp/x', 'echo hi > src/runner.json'].map((c) => [c, gg(c, UN)]);
+  check('S5 gate guard: unattended cp FROM .claude/runner.json, a redirect of its contents elsewhere and a write of another runner.json → silent (no false block)',
+    rd5.every(([, x]) => silent(x)), rd5.filter(([, x]) => !silent(x)).map(([c, x]) => `${c}: ${why2(x)}`).join(' | '));
 }
 
 // ── Child silencer (tune-presets D4): inside a claude-p child spawned by

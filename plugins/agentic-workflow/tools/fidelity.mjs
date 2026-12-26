@@ -303,11 +303,16 @@ export function resultJson(streamText) {
 function cli(argv) {
   const [cmd, ...rest] = argv;
   const pos = [], opt = {};
-  for (let i = 0; i < rest.length; i++) {
-    if (rest[i].startsWith('--')) opt[rest[i].slice(2)] = rest[++i];
-    else pos.push(rest[i]);
-  }
   const usage = (m) => { process.stderr.write(`fidelity: ${m}\nusage: fidelity.mjs extract|compare|restate-prompt|score|judge-prompt|result-json … (see the header)\n`); return 2; };
+  // A boolean flag never takes the next argument; a value option refuses a missing value.
+  const BOOL = new Set(['require-compact']);
+  for (let i = 0; i < rest.length; i++) {
+    if (!rest[i].startsWith('--')) { pos.push(rest[i]); continue; }
+    const k = rest[i].slice(2);
+    if (BOOL.has(k)) { opt[k] = true; continue; }
+    if (i + 1 >= rest.length || rest[i + 1].startsWith('--')) return usage(`--${k} needs a value`);
+    opt[k] = rest[++i];
+  }
   const json = (p) => JSON.parse(readFileSync(p, 'utf8'));
   if (cmd === 'extract') {
     if (pos.length !== 2) return usage('extract <handoff> <ledger> [--register <path>]');

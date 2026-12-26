@@ -48,6 +48,13 @@
 #     `--work-tree=…`, `--namespace=…`.
 #   • an absolute-path executable — `/usr/bin/git push` presents the token
 #     `/usr/bin/git`, not `git`, so no `["git", …]` rule fires.
+#   • a script path — the gate rules (section 7) list the relative spellings of
+#     `gate.mjs` / `runner.mjs` a delegated run uses (`tools/…`,
+#     `plugins/agentic-workflow/tools/…`, with or without `./`); an absolute
+#     path or any other spelling presents a different token and is not matched.
+#     Behind it: `node -e`, `sh -c` and `env` are forbidden above, a delegated
+#     run has no round lock to act under, and the answer store is guarded by the
+#     runner's digest (a write to it ends the round `30 state-tampered`).
 # `codex execpolicy check --resolve-host-executables` resolves absolute program
 # paths against basename rules (gated by `host_executable()` definitions); it is
 # noted here, not relied on. Sandbox mode is the backstop: a read-only role
@@ -291,4 +298,93 @@ prefix_rule(
     pattern = ["gh", "api"],
     decision = "forbidden",
     justification = "`gh api` reaches every GitHub write endpoint directly — `gh api -X POST .../merges`, `.../pulls` — bypassing the `[\"gh\",\"pr\",[\"create\",\"merge\"]]` prefix entirely. Reading via `gh pr view` / `gh pr list` stays allowed; a delegated run performs no raw API writes.",
+)
+
+# ── 7. Gates are answered only by the owner's channel reply (AC-21) ──────────
+# The mirror of hooks/lib/gate-guard.sh, UNCONDITIONAL: a prefix rule cannot read
+# AGENTIC_WORKFLOW_UNATTENDED or the round lock, so the verbs the hook blocks only
+# when unattended (gate.mjs poll / expire, the runner's round verbs) are
+# forbidden in every Codex run too (plan-judge amendment 5). `gate.mjs open` and
+# `status`, and `runner.mjs status` / `stop` / `pause`, stay allowed. Script paths
+# are literal tokens — see the residue note in the header.
+# covers: gate.mjs record, gate.mjs answer, gate.mjs approve, gate.mjs reconcile, gate.mjs poll, gate.mjs expire, gate.mjs approver
+# match: node tools/gate.mjs record G-demo-0badc0de yes
+# match: node tools/gate.mjs approver --set '{"route":"owner"}'
+# match: node plugins/agentic-workflow/tools/gate.mjs poll
+# match: node ./tools/gate.mjs reconcile
+# match: node ./plugins/agentic-workflow/tools/gate.mjs expire --force G-demo-0badc0de
+# match: node tools/gate.mjs answer G-demo-0badc0de yes
+# match: node tools/gate.mjs approve G-demo-0badc0de
+# not_match: node tools/gate.mjs open --class decision --what x
+# not_match: node tools/gate.mjs status
+# not_match: node tools/gate.mjs predict G-demo-0badc0de --answer yes --by shadow
+# not_match: node tools/publish-gate.mjs approve P-001
+prefix_rule(
+    pattern = ["node", ["tools/gate.mjs", "./tools/gate.mjs", "plugins/agentic-workflow/tools/gate.mjs", "./plugins/agentic-workflow/tools/gate.mjs"], ["record", "answer", "approve", "reconcile", "poll", "expire", "approver"]],
+    decision = "forbidden",
+    justification = "A gate is answered only by an allow-listed owner's reply on the channel, read by `gate.mjs poll` inside the runner between rounds. A delegated run never records, answers, approves, reconciles, polls or expires a gate, nor sets who may answer (`approver` is the owner's shell line); it may `gate.mjs open` one, `predict` on it, and end.",
+)
+
+# covers: runner.mjs resume, runner.mjs next, runner.mjs round, runner.mjs begin, runner.mjs classify, runner.mjs record, runner.mjs wait
+# match: node tools/runner.mjs resume --confirm-approvers
+# match: node plugins/agentic-workflow/tools/runner.mjs record --round 1 --from f.json --digest x
+# match: node ./tools/runner.mjs round
+# match: node tools/runner.mjs next
+# match: node tools/runner.mjs begin --json
+# match: node tools/runner.mjs classify --round 1 --events e.jsonl
+# match: node tools/runner.mjs wait
+# not_match: node tools/runner.mjs status
+# not_match: node tools/runner.mjs stop --reason owner
+# not_match: node tools/runner.mjs pause
+prefix_rule(
+    pattern = ["node", ["tools/runner.mjs", "./tools/runner.mjs", "plugins/agentic-workflow/tools/runner.mjs", "./plugins/agentic-workflow/tools/runner.mjs"], ["resume", "next", "round", "begin", "classify", "record", "wait"]],
+    decision = "forbidden",
+    justification = "The runner runs rounds; a delegated run is never one that runs the runner (it could record a forged round or clear a state-tampered stop). `resume` is the owner's act at the shell. `runner.mjs status`, `stop` and `pause` stay allowed.",
+)
+
+# covers: tee pending-gates.md, tee decision-log.md
+# match: tee .plans/pending-gates.md
+# match: tee docs/product/decision-log.md
+# not_match: tee out.txt
+# not_match: cat .plans/pending-gates.md
+prefix_rule(
+    pattern = ["tee", [".plans/pending-gates.md", "docs/product/decision-log.md"]],
+    decision = "forbidden",
+    justification = "`.plans/pending-gates.md` and `docs/product/decision-log.md` are projections of the answer store that `gate.mjs poll` rewrites; writing them answers nothing and only misleads a reader. Open a gate with `gate.mjs open`.",
+)
+
+# covers: tee -a pending-gates.md, tee -a decision-log.md
+# match: tee -a .plans/pending-gates.md
+# match: tee -a docs/product/decision-log.md
+# not_match: tee -a out.txt
+# not_match: ls -la
+prefix_rule(
+    pattern = ["tee", "-a", [".plans/pending-gates.md", "docs/product/decision-log.md"]],
+    decision = "forbidden",
+    justification = "The append form of the rule above: `tee -a` onto a gate projection answers nothing; only `gate.mjs poll` writes those files, from the answer store.",
+)
+
+# Who may answer (AC-39): `.claude/gate-policy.json` and `.claude/runner.json` are the
+# owner's. Only the `tee` forms are prefix-shaped; `>`, `sed -i`, `cp` / `mv` (destination
+# last) and apply_patch are not — the runner's digest (AC-42) is the property for those.
+# covers: tee gate-policy.json, tee runner.json
+# match: tee .claude/gate-policy.json
+# match: tee .claude/runner.json
+# not_match: tee .claude/settings.json
+# not_match: cat .claude/runner.json
+prefix_rule(
+    pattern = ["tee", [".claude/gate-policy.json", ".claude/runner.json"]],
+    decision = "forbidden",
+    justification = "`.claude/gate-policy.json` and `.claude/runner.json` say who may answer a gate; a delegated run never rewrites them (`/agentic-workflow:connect approver` prints the owner's `gate.mjs approver --set` line instead).",
+)
+
+# covers: tee -a gate-policy.json, tee -a runner.json
+# match: tee -a .claude/gate-policy.json
+# match: tee -a .claude/runner.json
+# not_match: tee -a .claude/settings.json
+# not_match: ls -la .claude
+prefix_rule(
+    pattern = ["tee", "-a", [".claude/gate-policy.json", ".claude/runner.json"]],
+    decision = "forbidden",
+    justification = "The append form of the rule above: `tee -a` onto who-may-answer is never a delegated run's write; the owner sets the approver at the shell.",
 )

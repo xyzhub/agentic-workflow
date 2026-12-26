@@ -1100,7 +1100,7 @@ appends a row (migrating a legacy row in as `default`), `connect server remove
 Derived by `tools/ceremony.mjs`: one row per artifact and per gate, read from
 the §0 `stage-table` and §5 `checkpoint-gates` fences; the class is joined at
 read time from those fences and never stored here. First-column cells are
-never bold — the Missions app's profile parser keys on bold cells.
+never bold — a wrapper's profile parser keys on bold cells.
 
 | id | kind | stage | derived | signal | effective |
 |---|---|---|---|---|---|
