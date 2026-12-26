@@ -44,7 +44,7 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 import {
-  appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync,
+  appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync,
   rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
@@ -82,6 +82,20 @@ const stripDot = (s) => String(s).replace(/[.\s]+$/, '');
 const ageText = (ms) => (ms >= HOUR ? `${Math.floor(ms / HOUR)}h` : `${Math.max(1, Math.floor(ms / 60000))}m`);
 function write0600(p, text) { writeFileSync(p, text, { mode: 0o600 }); chmodSync(p, 0o600); }
 function append0600(p, text) { appendFileSync(p, text, { mode: 0o600 }); chmodSync(p, 0o600); }
+// N1: an append-only JSONL file whose last line has no newline (a fragment a round left)
+// would glue the next line onto it, where no reader sees it. Start a fresh line first.
+function endsMidLine(p) {
+  let fd;
+  try {
+    fd = openSync(p, 'r');
+    const size = statSync(p).size;
+    if (!size) return false;
+    const b = Buffer.alloc(1);
+    readSync(fd, b, 0, 1, size - 1);
+    return b[0] !== 0x0a;
+  } catch { return false; } finally { if (fd !== undefined) closeSync(fd); }
+}
+function appendLine(p, line) { append0600(p, `${endsMidLine(p) ? '\n' : ''}${line}\n`); }
 function writeAtomic(file, text) {
   mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp.${process.pid}.${randomBytes(4).toString('hex')}`;
@@ -153,7 +167,7 @@ export function readStore(sd) {
   });
   return out;
 }
-const appendEvent = (sd, ev) => append0600(storePath(sd), `${JSON.stringify(ev)}\n`);
+const appendEvent = (sd, ev) => appendLine(storePath(sd), JSON.stringify(ev));
 
 // The gates as the store says (and only as the store says).
 export function project(entries) {
@@ -193,7 +207,7 @@ export function project(entries) {
     const g = gates.get(id);
     if (g) { g.state = 'void'; g.void = why; } else gates.set(id, { id, state: 'void', void: why, msgs: [] });
   }
-  return { gates, usedMsgs };
+  return { gates, usedMsgs, voidLines };
 }
 
 // What the runner reads (no network, no write): blocking gates and unacted answers.
@@ -228,10 +242,10 @@ function outboxAdd(sd, o, now) {
   const all = readOutbox(sd);
   const seq = (all.length ? all[all.length - 1].seq : 0) + 1;
   const line = { seq, at: utcSec(now), id: o.id, channel: o.channel ?? null, kind: o.kind, text: o.text, question: o.kind === 'gate' ? o.question : null, sent_at: null, message_id: null };
-  append0600(outboxPath(sd), `${JSON.stringify(line)}\n`);
+  appendLine(outboxPath(sd), JSON.stringify(line));
   return line;
 }
-const outboxUpdate = (sd, line) => append0600(outboxPath(sd), `${JSON.stringify(line)}\n`);
+const outboxUpdate = (sd, line) => appendLine(outboxPath(sd), JSON.stringify(line));
 // A receipt / hint is sent at most once per gate + text (replies are re-read every poll).
 function outboxOnce(sd, o, now) {
   if (readOutbox(sd).some((l) => l.id === o.id && l.kind === o.kind && l.text === o.text && l.channel === (o.channel ?? null))) return null;
@@ -815,6 +829,11 @@ export async function reconcile({ cwd = process.cwd(), baseline = null, dryRun =
   if (!dryRun && voids.length) {
     const t = now();
     for (const v of voids) appendEvent(sd, { event: 'void', id: v.id, at: utcSec(t), why: `reconcile: ${v.why}`, line: v.n });
+    // N1: re-read and prove every intended void took effect; otherwise throw, so that
+    // `resume --confirm-approvers` leaves TAMPERED and STOP in place.
+    const { voidLines } = project(readStore(sd));
+    const lost = voids.filter((v) => !voidLines.has(v.n));
+    if (lost.length) throw new GateError(2, `reconcile: ${lost.length} void(s) did not take effect (lines ${lost.map((v) => v.n).join(', ')}) — the answer store is not as written; TAMPERED and STOP stay`);
     alert(sd, `🛑 ${cfg.project}: reconcile voided ${voids.length} answer-store line(s) after a state-tampered stop: ${voids.map((v) => `${v.event} ${v.id}`).join(', ')}.`, t, env);
     const { gates } = project(readStore(sd));
     for (const v of voids.filter((x) => x.telegram && x.id)) {

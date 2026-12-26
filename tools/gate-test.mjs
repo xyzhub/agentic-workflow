@@ -690,6 +690,27 @@ try {
       hidden && dry.voids.length === 2 && dry.voids.every((q) => q.event === 'void') && v.blocking.some((g) => g.id === x.id) && v.gates.get(y.id).state === 'answered' && answeredOf(d, y.id).length === 1, dry.lines.join(' | '));
   }
 
+  // ── ckpt-s4 re-check N1: a fragment with no trailing newline cannot swallow a void ──
+  {
+    fx.reset();
+    const d = mkdirs(mkRepo());
+    const x = await open(d, { what: 'gate a forged yes would open' });
+    await poll(d);
+    const sp = path.join(SD(d), 'answers.jsonl');
+    const buf = readFileSync(sp);
+    const baseline = { length: buf.length, sha256: createHash('sha256').update(buf).digest('hex') };
+    const forged = { event: 'answered', id: x.id, at: '2026-12-01T00:00:00Z', answer: 'yes', reason: '', user: 'UOWNER', source: 'owner via slack:C0OWNER/1.1', proof: 'channel-identity:UOWNER', channel: 'slack:C0OWNER', reply_id: 'C0OWNER/1.1' };
+    writeFileSync(sp, `${read(sp)}${JSON.stringify(forged)}\n{"event":"x`);
+    const dry = await G.reconcile({ cwd: d, baseline, dryRun: true, baseUrl: BASE, now: clock, env: ENV });
+    let threw = null;
+    try { await G.reconcile({ cwd: d, baseline, dryRun: false, baseUrl: BASE, now: clock, env: ENV }); } catch (e) { threw = e.message; }
+    const v = G.gateView(d);
+    const lines = read(sp).split('\n');
+    check('N1: a forged `answered yes` + a fragment `{"event":"x` with no trailing newline → both voids land on their own lines, the forged yes is void, the gate blocks again',
+      dry.voids.length === 2 && !threw && lines.includes('{"event":"x') && v.gates.get(x.id).state === 'open' && v.blocking.some((g) => g.id === x.id)
+        && read(sp).split('\n').filter((l) => l.startsWith('{"event":"void"')).length === 2, `${threw || ''} ${dry.lines.join(' | ')}`);
+  }
+
   // ── ckpt-s4 H2 + M5: which unit an answer launches ────────────────────────
   {
     const d = mkdirs(mkRepo(APPROVER({ channels: [] }), { signing: true }));
