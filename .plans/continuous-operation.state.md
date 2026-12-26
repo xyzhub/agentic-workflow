@@ -256,4 +256,4 @@ S1; OQ-10 before S1b; the rest of OQ-8 and OQ-9 before S4._
 
 - 2026-10-27 planned: trio authored from `docs/product/decisions/2026-10-27-continuous-operation-brief.md` (L1–L5 + the Source-of-truth and Docs-vs-code principles; L3 as refined: per-client subscription, NO account check, no API key) + memos D1-A/D2/D3-B/D4-C/D5-A/D6-A/D7-B as far as L1 allows + the EGM borrows + counsel; mode `phases`, Estimate 6 (owner lock; checkpoints inside sessions), build branch `feat/continuous-operation`, version 1.70.0; OQ-1..5 to the owner before S0; S1 gated on OB-32 fired (S0).
 
-Next up: PR feat/continuous-op → main open — owner merges (batch, one merge). ckpt-s5 + narrow re-check APPROVED 2026-12-26; S5 stays [~] until the merge. After merge: /agentic-workflow:settle → one bookkeeping PR (promote post-merge Closing rows to OB-35..).
+Next up: PR #178 feat/continuous-op → main open — owner merges (batch, one merge). ckpt-s5 + narrow re-check APPROVED 2026-12-26; S5 stays [~] until the merge. After merge: /agentic-workflow:settle → one bookkeeping PR (promote post-merge Closing rows to OB-35..).
