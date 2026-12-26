@@ -9,7 +9,8 @@
 #
 # Rules, in order:
 #   1. Always BLOCK: gate.mjs record|answer|approve|reconcile|expire --force,
-#      runner.mjs resume, gate.mjs inside inline code (import( / require( ),
+#      runner.mjs resume, runner.mjs with a leading option (the verb comes first),
+#      gate.mjs inside inline code (import( / require( ),
 #      and a > / >> / tee / sed -i write onto pending-gates.md or decision-log.md.
 #   2. Unattended — hl_unattended (handoff-lib.sh): AGENTIC_WORKFLOW_UNATTENDED=1
 #      OR a live round lock for the cwd. Tested FIRST and never skipped: this hook
@@ -44,6 +45,7 @@ F='(pending-gates|decision-log)\.md'
 has "$G$S(record|answer|approve|reconcile)$W" \
   && block "only the owner's reply on the channel answers a gate — there is no local answer path (gate.mjs record/answer/approve/reconcile are not for a model; reconcile is the owner's, via runner.mjs resume)."
 has "$G$S""expire$S--force" && block "closing a gate by hand (expire --force) is the owner's act at the shell."
+has "$R$S-" && ! has "$R$S(--help|-h)$W" && block "runner.mjs takes its verb FIRST — a leading option is refused (it could carry a verb past this guard)."
 has "$R$S""resume$W" && block "runner.mjs resume is the owner's act at the shell (it reviews a state-tampered stop) — print it for the owner instead."
 has "$G" && has '(import|require)[[:space:]]*\(' && block "gate.mjs is a CLI here; inline code that imports it is not a gate path."
 has ">[[:space:]]*[^[:space:]|;&]*$F" && block "pending-gates.md and decision-log.md are projections of the answer store — gate.mjs poll rewrites them; open a gate with gate.mjs open."

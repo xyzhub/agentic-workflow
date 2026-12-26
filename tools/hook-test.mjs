@@ -2733,6 +2733,25 @@ const CLOSING_NONE_DUE = {
   }
   r = gg(`${RN} stop --reason owner`, UN); check('S4 gate guard: unattended runner.mjs stop → silent (a round that stops the runner only stops itself)', silent(r), why2(r));
   r = gg('grep -n roundHeld plugins/agentic-workflow/tools/runner.mjs && git diff --stat tools/runner.mjs', UN); check('S4 gate guard: unattended, reading runner.mjs (grep, git diff) → silent (only the verbs are blocked)', silent(r), why2(r));
+  // ckpt-s4 B1: a leading option must not carry a verb past the guard.
+  r = gg(`${RN} --confirm-approvers resume`); check('S4-fix B1 gate guard: runner.mjs --confirm-approvers resume (leading option) → BLOCKED, attended too', blocked(r), why2(r));
+  r = gg(`${RN} --round 1 --from f.json --digest x record`, UN); check('S4-fix B1 gate guard: unattended runner.mjs --round … record / --json next (leading options) → BLOCKED',
+    blocked(r) && blocked(gg(`${RN} --json next`, UN)) && silent(gg(`${RN} --help`, UN)), why2(r));
+  {
+    // Verb-list drift: every verb runner.mjs dispatches is either on the guard's (and the
+    // codex rule's) denylist or one of the three open to a live round.
+    const src = readFileSync(path.join(PLUGIN, 'tools/runner.mjs'), 'utf8');
+    const tail = src.slice(src.indexOf('async function brake('));
+    const verbs = [...new Set([...tail.matchAll(/case '([a-z]+)':/g)].map((m) => m[1]))];
+    const guard = readFileSync(path.join(PLUGIN, 'hooks/lib/gate-guard.sh'), 'utf8');
+    const deny = ((guard.match(/\$R\$S\(([a-z|]+)\)\$W/) || [])[1] || '').split('|');
+    const rules = readFileSync(path.join(PLUGIN, 'templates/codex.rules'), 'utf8');
+    const cdeny = ((rules.match(/"tools\/runner\.mjs"[^\]]*\], \[([^\]]+)\]/) || [])[1] || '').replace(/[" ]/g, '').split(',');
+    const open3 = ['status', 'stop', 'pause'];
+    const stray = verbs.filter((v) => !open3.includes(v) && !(deny.includes(v) && cdeny.includes(v)));
+    check('S4-fix B1: every runner.mjs verb is on the gate guard\'s and the codex rule\'s denylist, or is status/stop/pause (no drift)',
+      verbs.length >= 10 && stray.length === 0 && deny.includes('resume'), `verbs=${verbs.join(',')} deny=${deny.join(',')} codex=${cdeny.join(',')} stray=${stray.join(',')}`);
+  }
   r = gg(`${GT} reconcile`); check('S4 gate guard: gate.mjs reconcile → BLOCKED (always; the owner\'s shell verb)', blocked(r), why2(r));
   r = gg('node "$CLAUDE_PLUGIN_ROOT/tools/publish-gate.mjs" approve P-001'); check('S4 gate guard: publish-gate.mjs approve is not gate.mjs → silent', silent(r), why2(r));
   r = gg(`${GT} record G-demo-0badc0de yes`, NOUN, { bin: { jq: false } }); check('S4 gate guard: jq missing → the raw event JSON is matched, gate.mjs record still BLOCKED', blocked(r), why2(r));

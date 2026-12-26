@@ -67,7 +67,7 @@ const DELAYED_MS = 5 * 60000;
 const HOSTS = { slack: 'https://slack.com', telegram: 'https://api.telegram.org' };
 const SEP = ' · ';
 export const ID_RE = /^G-[a-z0-9-]{1,24}-[0-9a-f]{8}$/;
-const UNIT_RE = /^\/agentic-workflow:[a-z][a-z-]*( [A-Za-z0-9._:-]+){0,3}$/;
+export const UNIT_RE = /^\/agentic-workflow:[a-z][a-z-]*( [A-Za-z0-9._:-]+){0,3}$/;
 const ENV_NAME_RE = /^[A-Z_][A-Z0-9_]{0,63}$/;
 const MACHINE_RE = /^Gate (G-[a-z0-9-]+-[0-9a-f]{8}) · ([a-z-]+) · ([0-9a-f]{32}) · q=([0-9a-f]{16})$/;
 
@@ -157,10 +157,15 @@ const appendEvent = (sd, ev) => append0600(storePath(sd), `${JSON.stringify(ev)}
 
 // The gates as the store says (and only as the store says).
 export function project(entries) {
+  // A void may target only an EARLIER line, and a void that is itself voided
+  // counts for nothing (ckpt-s4 B2: reconcile voids every void after the
+  // baseline, so a forged void can neither hide a gate nor erase an answer).
+  // Walk newest first: a void is effective unless an effective later void targets it.
   const voidLines = new Set();
   const voidGates = new Map();
-  for (const { ev } of entries) {
-    if (ev && ev.event === 'void') { if (Number.isInteger(ev.line)) voidLines.add(ev.line); else if (typeof ev.id === 'string') voidGates.set(ev.id, ev.why || 'void'); }
+  for (const { n, ev } of [...entries].reverse()) {
+    if (!ev || ev.event !== 'void' || voidLines.has(n)) continue;
+    if (Number.isInteger(ev.line)) { if (ev.line < n) voidLines.add(ev.line); } else if (typeof ev.id === 'string' && !voidGates.has(ev.id)) voidGates.set(ev.id, ev.why || 'void');
   }
   const gates = new Map();
   const usedMsgs = new Map();
@@ -823,7 +828,8 @@ export async function reconcile({ cwd = process.cwd(), baseline = null, dryRun =
 async function verifyLine(ctx, e, gates, fetchOn) {
   const ev = e.ev;
   if (!ev || typeof ev.event !== 'string') return { why: 'unparsable line' };
-  if (ev.event === 'void') return null;
+  // Nothing legitimate writes a void during a round: one after the baseline is never trusted (B2).
+  if (ev.event === 'void') return { why: 'a void after the baseline is never trusted' };
   const g = gates.get(ev.id);
   const chanOf = (ref) => ctx.chans.find((c) => c.name === refChannel(String(ref)));
   if (ev.event === 'opened') {

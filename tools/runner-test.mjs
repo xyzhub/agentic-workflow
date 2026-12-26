@@ -653,6 +653,9 @@ try {
     rmSync(path.join(SD(d), 'STOP'));
     const n2 = run(d, ['next']);
     check('S4 PJ-B1: with STOP removed by hand, TAMPERED alone still stops next (30 state-tampered)', n2.code === 30 && /state-tampered/.test(n2.out), n2.out);
+    const lf = [['--confirm-approvers', 'resume'], ['--cwd', '.', 'resume', '--confirm-approvers'], ['--json', 'next'], ['--json', 'begin'], ['--round', '1', '--from', 'f.json', '--digest', 'x', 'record']].map((a) => run(d, a));
+    check('S4-fix B1: a leading option is refused (exit 1, "the verb comes first") — `--confirm-approvers resume` leaves STOP and TAMPERED in place',
+      lf.every((x) => x.code === 1 && /the verb comes first/.test(x.err)) && existsSync(tp) && read(path.join(SD(d), 'STOP')) === null && !existsSync(path.join(SD(d), 'lock')), lf.map((x) => `${x.code} ${x.err}`).join(' | '));
     const ok = run(d, ['resume', '--confirm-approvers']);
     const n3 = run(d, ['next']);
     check('S4: resume --confirm-approvers → 0, TAMPERED and STOP gone, next picks the mission again',

@@ -98,7 +98,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { redact } from './redact.mjs';
 import { FORBIDDEN, parseStream, advisorOffOf, ADVISOR_CAP_DEFAULT } from './run-claude.mjs';
-import { poll as gatePoll, gateView, gateRows, markActed, reconcile } from './gate.mjs';
+import { poll as gatePoll, gateView, gateRows, markActed, reconcile, UNIT_RE } from './gate.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 export const PLUGIN_ROOT = path.resolve(path.dirname(SELF), '..');
@@ -302,11 +302,17 @@ export function budgetVerdict(f) {
 // Gates (tools/gate.mjs): `20` and the unit pick read ONLY the answer store
 // (a row the store has not seen yet blocks — fail closed); classify's ledger
 // probe counts pending-gates.md rows (a new row = the round opened a gate).
+// The gate's own unit runs only on a `yes` (ckpt-s4 H2): a `no` or an
+// `acknowledged` (owner-fired class) continues the mission instead — or runs
+// nothing with no ledger (`settle`, then preflight marks it acted). The unit
+// is re-checked against UNIT_RE here: the store's text reaches the round
+// prompt (ckpt-s4 M5). A held gate is not answered: it blocks (20).
 export function gateState(cwd, sd, ledger) {
   const v = gateView(cwd, sd);
   const a = v.answered[0] || null;
-  const unit = a ? (a.unit || (ledger ? `/agentic-workflow:mission ${ledger.name} continue` : null)) : null;
-  return { pending_gates: v.blocking.length, gate_answer: a && unit ? { id: a.id, unit } : null };
+  const own = a && a.answered.answer === 'yes' && typeof a.unit === 'string' && UNIT_RE.test(a.unit) ? a.unit : null;
+  const unit = a ? (own || (ledger ? `/agentic-workflow:mission ${ledger.name} continue` : null)) : null;
+  return { pending_gates: v.blocking.length, gate_answer: a && unit ? { id: a.id, unit } : null, settle: a && !unit ? a.id : null };
 }
 
 // ── counters ───────────────────────────────────────────────────────────────
@@ -600,7 +606,13 @@ export async function preflight(cwd, cfg, { auth = null, unit = null, now = Date
   const { s, sd, rel, fields, due } = gather(cwd, cfg, { mode, unit, now, probe: true });
   // The gate hook point: poll whenever no round holds the lock and the store is
   // not under review (an open gate's answer is fetched here), then re-read it.
-  if (!s.lock && !s.tampered) { await pollGates(cwd, now); Object.assign(s, gateState(cwd, sd, s.ledger)); }
+  if (!s.lock && !s.tampered) {
+    await pollGates(cwd, now);
+    Object.assign(s, gateState(cwd, sd, s.ledger));
+    // An answer with nothing to run (no ledger, not a yes on its own unit) is
+    // marked acted (round 0) so it never waits to launch anything later.
+    for (let i = 0; s.settle && i < 50; i++) { markActed(cwd, s.settle, 0, now, sd); Object.assign(s, gateState(cwd, sd, s.ledger)); }
+  }
   const p = pickUnit(s);
   if (p.code === 75 && s.login === false) alertAuth(sd, cfg, now);
   if (p.code === 75 && s.creds.includes('jq') && !alertedToday(sd, 'creds-missing jq', now)) {
@@ -1081,6 +1093,9 @@ async function brake(o, cwd, sd) {
 
 export async function main(argv = process.argv.slice(2)) {
   if (!argv.length || argv.includes('--help') || argv.includes('-h') || argv[0] === 'help') { console.log(helpText()); return 0; }
+  // The verb is always the FIRST argument (ckpt-s4 B1): the gate guard and the
+  // codex rules match `runner.mjs <verb>`, so a leading flag must not reach a verb.
+  if (argv[0].startsWith('-')) throw new UsageError('the verb comes first: runner.mjs next|round|begin|classify|record|wait|stop|pause|resume|status … (see --help)');
   const o = parseArgs(argv);
   const cwd = path.resolve(o.cwd || process.cwd());
   const sd = stateDir(cwd);
