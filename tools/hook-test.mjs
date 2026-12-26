@@ -2770,6 +2770,9 @@ const CLOSING_NONE_DUE = {
   const ef = [gg(`${GT} expire --json --force G-demo-0badc0de`), gg(`${GT} expire --x y --force G-demo-0badc0de`)];
   check('S4b-fix B3 gate guard: gate.mjs expire --json --force <id> / expire --x y --force <id> (--force anywhere in the expire command) → BLOCKED, attended too; plain expire attended → silent',
     ef.every(blocked) && silent(gg(`${GT} expire`)), ef.map(why2).join(' | '));
+  const ef2 = [gg(`${GT} expire --reason "a;b" --force G-demo-0badc0de`), gg(`${GT} expire --reason 'x|y&z' --force G-demo-0badc0de`)];
+  check('S5 B3r gate guard: gate.mjs expire --reason "a;b" --force <id> (a quoted ; | & before --force) → BLOCKED, attended too',
+    ef2.every(blocked), ef2.map(why2).join(' | '));
   r = gg(`${GT} approver --set '{"route":"owner"}'`, UN); check('S4b gate guard: unattended gate.mjs approver → BLOCKED (the owner\'s shell line)', blocked(r), why2(r));
   const rd = [gg('cat .claude/runner.json && jq .approver .claude/gate-policy.json', UN), gw('Write', 'docs/notes.md', UN)];
   check('S4b gate guard: unattended reads of the config files and a Write elsewhere → silent', rd.every(silent), rd.map(why2).join(' | '));

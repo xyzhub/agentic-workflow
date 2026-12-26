@@ -126,7 +126,10 @@ export class GateError extends Error { constructor(code, msg) { super(msg); this
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 const utcSec = (ms) => `${new Date(ms).toISOString().slice(0, 19)}Z`;
 const utcMin = (ms) => new Date(ms).toISOString().slice(11, 16);
-const oneLine = (s, max = 200) => String(s ?? '').replace(/[\r\n]+/g, ' ').replace(/"/g, "'").replace(/ · /g, ' - ')
+// Characters that can hide, reorder or split what the owner reads (S5 B1r).
+const HIDING_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/;
+const HIDING_G = new RegExp(HIDING_RE.source, 'g');
+const oneLine = (s, max = 200) => String(s ?? '').replace(/[\r\n]+/g, ' ').replace(HIDING_G, '').replace(/"/g, "'").replace(/ · /g, ' - ')
   .replace(/\|/g, '/').trim().slice(0, max);
 const stripDot = (s) => String(s).replace(/[.\s]+$/, '');
 const ageText = (ms) => (ms >= HOUR ? `${Math.floor(ms / HOUR)}h` : `${Math.max(1, Math.floor(ms / 60000))}m`);
@@ -589,6 +592,7 @@ export const CHANNELS = {
       const a = reply && reply.http;
       if (!a || !g || !c || !g.id || !g.class || !g.nonce || !g.q) return null;
       if (typeof a.key_id !== 'string' || typeof a.signature !== 'string' || typeof a.answer !== 'string' || typeof a.answered_at !== 'string') return null;
+      if (!ISO_UTC_RE.test(a.answered_at) || Number.isNaN(Date.parse(a.answered_at))) return null; // ISO-8601 UTC as signed
       if (a.reason != null && typeof a.reason !== 'string') return null;
       const owner = c.owner_keys.find((k) => k.id === a.key_id);
       const k = owner || c.client_keys.find((x) => x.id === a.key_id);
@@ -632,13 +636,15 @@ export function gateMessage({ project, id, cls, nonce, what, does, yes, no, link
   const qLines = [l1, l2, l3, l4, ...(unit ? [`${UNIT_PREFIX}${unit}`] : [])];
   const question = qLines.join('\n');
   const q = sha(question);
-  const text = [...qLines, 'Reply:  yes   |   no <reason>   |   hold',
-    `${client ? 'This question' : `Gate ${id}`} expires in 72h, then I ask again; I never act on silence.`,
-    `Gate ${id} · ${cls} · ${nonce} · q=${q.slice(0, 16)}`].join('\n');
+  const text = [...qLines, REPLY_LINE, expiryLine(id, client), `Gate ${id} · ${cls} · ${nonce} · q=${q.slice(0, 16)}`].join('\n');
   return { text, question, q };
 }
 
 const UNIT_PREFIX = 'On yes the runner starts: ';
+// The fixed trailer gateMessage writes between the question and the machine line (S5 B1r:
+// the bound text is EXACTLY question + these + the machine line, nothing before or between).
+const REPLY_LINE = 'Reply:  yes   |   no <reason>   |   hold';
+const expiryLine = (id, client) => `${client ? 'This question' : `Gate ${id}`} expires in 72h, then I ask again; I never act on silence.`;
 // The verified question → { what, unit } (what the owner saw; stripDot form).
 export function questionFields(question) {
   const lines = String(question || '').split('\n');
@@ -659,13 +665,48 @@ export const machineOf = (g) => `Gate ${g.id} · ${g.class} · ${g.nonce} · q=$
 // A receipt edit keeps the machine line LAST (ckpt-s4 advisory): boundOk re-reads it.
 // A receipt edit also keeps the hashed question verbatim (B1: the reconcile re-read checks it).
 const withMachine = (g, text, question = null) => (g && g.class && g.nonce && g.q ? `${text}${question ? `\n${question}` : ''}\n${machineOf(g)}` : text);
-// Slack escapes &, < and > in stored text; a `(delayed …)` prefix may lead the first line.
-const shownText = (t) => String(t || '').replace(/^\(delayed [^)]*\) /, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
-// ckpt-s4b B1: the text the owner sees must carry the hashed question verbatim, as whole lines.
+// Slack escapes &, < and > in stored text, may wrap a URL as <url> / <url|url> and may
+// return a leading emoji as its :shortcode:; a `(delayed <n>h|m) ` prefix may lead the first
+// line (exactly what ageText writes — never a span that could hide lines).
+const shownText = (t) => String(t || '').replace(/^\(delayed \d{1,6}[hm]\) /, '')
+  .replace(/<(https:\/\/[^\s<>|]+)(?:\|\1)?>/g, '$1')
+  .replace(/^:(octagonal_sign|thread): /gm, (m, k) => `${k === 'thread' ? '🧵' : '🛑'} `)
+  .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/\s+$/, '');
+const LINE_MAX = 1000;
+// The 4–5 line shape gateMessage writes: no padding line can push the unit line out of sight.
+export function questionShaped(question) {
+  if (typeof question !== 'string' || HIDING_RE.test(question)) return false;
+  const l = question.split('\n');
+  if (l.length < 4 || l.length > 5 || l.some((x) => !x.trim() || x.length > LINE_MAX)) return false;
+  return /^🛑 .+ needs your OK: .+\.$/u.test(l[0]) && l[1].startsWith('What it does: ') && l[2].startsWith('If you say yes: ')
+    && l[3].startsWith('If you say no: ') && (l.length === 4 || (l[4].startsWith(UNIT_PREFIX) && UNIT_RE.test(l[4].slice(UNIT_PREFIX.length))));
+}
+const machineText = (ml) => `Gate ${ml.id} · ${ml.cls} · ${ml.nonce} · q=${ml.q16}`;
+// ckpt-s4b B1 + S5 B1r: at first bind the shown text is EXACTLY what gateMessage wrote —
+// the question, the fixed trailer and the machine line, nothing before or between.
 export function showsQuestion(text, question) {
-  if (typeof question !== 'string' || !question) return false;
+  if (!questionShaped(question)) return false;
+  const ml = machineLine(text);
+  if (!ml) return false;
   const t = shownText(text);
-  return t.startsWith(`${question}\n`) || t.includes(`\n${question}\n`);
+  return [false, true].some((client) => t === [question, REPLY_LINE, expiryLine(ml.id, client), machineText(ml)].join('\n'));
+}
+const escRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// The one receipt line judge / ttlPass write when they edit a gate message (withMachine).
+function receiptLine(line, id) {
+  if (line === expiredReceipt(id)) return true;
+  return new RegExp(`^🧵 Gate ${escRe(id)} answered: (yes|no|acknowledged \\(a [a-z-]+ gate: fire it yourself where it lives — the agent never does\\)) by [A-Za-z0-9._:-]{1,64} at \\d\\d:\\d\\dZ \\((slack|telegram)\\)\\. Recorded in the ledger\\.$`).test(line);
+}
+const expiredReceipt = (id) => `🛑 Gate ${id} expired after 72h with no answer. Nothing happened. A new gate asks again when the work needs it.`;
+// The reconcile re-read: the message as sent, or as edited — exactly one known receipt line,
+// then the question, then the machine line (withMachine), and nothing else.
+export function stillShowsQuestion(text, question) {
+  if (showsQuestion(text, question)) return true;
+  const ml = machineLine(text);
+  if (!ml || !questionShaped(question)) return false;
+  const t = shownText(text);
+  const i = t.indexOf('\n');
+  return i > 0 && receiptLine(t.slice(0, i), ml.id) && t.slice(i + 1) === `${question}\n${machineText(ml)}`;
 }
 // The question whose full sha256 is the snapshot's q (the outbox line poll / open sent).
 function questionOfQ(sd, q) {
@@ -762,6 +803,15 @@ async function flush(ctx, { only = null, skipKinds = [] } = {}) {
 async function sendLine(ctx, l, c, down, t) {
   const age = t - (Date.parse(l.at) || t);
   const text = `${age > DELAYED_MS ? `(delayed ${ageText(age)}) ` : ''}${l.text}`;
+  // S5 B1r: a gate line whose text is not exactly its question + trailer is never sent —
+  // the owner never sees a question the hash does not cover.
+  if (l.kind === 'gate' && !showsQuestion(l.text, l.question)) {
+    outboxUpdate(ctx.sd, { ...l, sent_at: utcSec(t), message_id: 'refused' });
+    const g = project(readStore(ctx.sd)).gates.get(l.id);
+    if (!g || g.class == null) { if (!g || g.state === 'open') voidGate(ctx, l.id, 'its message does not show the question it hashes'); }
+    else alertOnce(ctx.sd, `outbox line for ${l.id} disagrees`, `⚠️ ${ctx.cfg.project}: an outbox line for gate ${l.id} does not show its question — it was not sent.`, t, ctx.env);
+    return null;
+  }
   let thread = null;
   if (l.kind === 'reminder' || l.kind === 'receipt') {
     const ref = gateMsgOn(ctx, l.id, c.name);
@@ -917,12 +967,47 @@ function record(ctx, g, a) {
   appendEvent(ctx.sd, ev);
   g.state = 'answered';
   g.answered = ev;
+  // S5 F4: the same answer re-verified after a reconcile voided it keeps its `acted` — the unit
+  // it launched never launches twice. Keyed on the reply id AND the answer, never the gate alone.
+  const round = carriedRound(ctx.sd, g.id, ev);
+  if (round != null) { const act = { event: 'acted', id: g.id, at: ev.at, round }; appendEvent(ctx.sd, act); g.acted = act; }
   return ev;
+}
+const FORGED_ACTED = 'an acted line after the begin-time baseline is never trusted';
+// The round of a reconcile-voided `acted` that followed a voided `answered` with this reply id
+// and answer (and no other answer between); a forged acted voided as such is never carried.
+function carriedRound(sd, id, ev) {
+  const entries = readStore(sd);
+  const { voidLines } = project(entries);
+  const whyOf = new Map(entries.filter((e) => e.ev && e.ev.event === 'void' && Number.isInteger(e.ev.line)).map((e) => [e.ev.line, String(e.ev.why || '')]));
+  const mine = entries.filter((e) => e.ev && e.ev.id === id && (e.ev.event === 'answered' || e.ev.event === 'acted'));
+  for (let i = 0; i < mine.length - 1; i++) {
+    const a = mine[i];
+    const act = mine[i + 1];
+    if (a.ev.event !== 'answered' || act.ev.event !== 'acted' || !voidLines.has(a.n) || !voidLines.has(act.n)) continue;
+    if (a.ev.reply_id !== ev.reply_id || a.ev.answer !== ev.answer || !Number.isInteger(act.ev.round) || whyOf.get(act.n).includes(FORGED_ACTED)) continue;
+    return act.ev.round;
+  }
+  return null;
 }
 function answerFrom(reply, g) {
   if (reply.answer) return { kind: reply.answer, reason: reply.reason ? oneLine(reply.reason, 300) : '' };
   if (reply.data != null) { const m = String(reply.data).match(/^(yes|no|hold):(.+)$/); return m && m[2] === g.id ? { kind: m[1], reason: '' } : null; }
   return parseAnswer(reply.text);
+}
+// S5: after a hold, an http yes counts only when its SIGNED answered_at is later than the hold:
+// the hold's own signed time when the server still serves that exact hold (its reply id binds
+// the signed bytes), else the held event's at (the runner's clock when it recorded the hold,
+// never earlier than the hold) — so a stale pre-hold yes the server withheld cannot launch the
+// work later. Stated limit: `held` carries no signed time (contract version 1 freezes its
+// fields), so when the server drops the hold, a yes signed between the hold and the poll that
+// recorded it is refused too; the owner is told to answer again.
+const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
+function staleAfterHold(g, reply, a, replies = []) {
+  if (!reply.http || !a || a.kind !== 'yes' || !g.held) return false;
+  const h = replies.find((r) => r.http && r.reply_id === g.held.reply_id);
+  const bar = h ? Date.parse(h.http.answered_at) : Date.parse(g.held.at);
+  return !(Date.parse(reply.http.answered_at) > bar);
 }
 const consumed = (g, r) => (g.held && g.held.reply_id === r.reply_id) || (g.answered && g.answered.reply_id === r.reply_id);
 // M6 (ckpt-s4 advisory): a Slack reaction carries no time. Within one poll, a `hold` or
@@ -978,6 +1063,10 @@ async function judge(ctx, g, reply, c, batch = []) {
     return;
   }
   if (supersededYes(g, reply, batch, c)) return;
+  if (staleAfterHold(g, reply, a, batch)) {
+    outboxOnce(ctx.sd, { id: g.id, channel: ch, kind: 'receipt', text: `Gate ${g.id} is on hold since ${g.held.at}; a yes signed at or before that time does not count. Reply yes again to go ahead.` }, t);
+    return;
+  }
   const sourceRef = sourceRefOf(c, reply, v);
   if (a.kind === 'hold') {
     if (g.state !== 'open') return;
@@ -1045,7 +1134,7 @@ async function ttlPass(ctx) {
     const targets = [...new Set(g.msgs.map(refChannel))];
     if (age >= TTL_H * HOUR) {
       appendEvent(ctx.sd, { event: 'expired', id: g.id, at: utcSec(t) });
-      const text = `🛑 Gate ${g.id} expired after 72h with no answer. Nothing happened. A new gate asks again when the work needs it.`;
+      const text = expiredReceipt(g.id);
       for (const ch of targets) {
         outboxOnce(ctx.sd, { id: g.id, channel: ch, kind: 'receipt', text }, t);
         const c = ctx.chans.find((x) => x.name === ch);
@@ -1166,7 +1255,7 @@ export async function reconcile({ cwd = process.cwd(), baseline = null, dryRun =
   };
   for (const e of entries) {
     if (e.off < from) { accepted.push(e); continue; }
-    const why = await verifyLine(ctx, e, project(accepted).gates, fetchOn);
+    const why = await verifyLine(ctx, e, project(accepted).gates, fetchOn, okBase);
     if (why) voids.push({ n: e.n, id: e.ev && typeof e.ev.id === 'string' ? e.ev.id : null, event: e.ev && e.ev.event, why: why.why, telegram: !!why.telegram, http: !!why.http });
     else accepted.push(e);
   }
@@ -1200,7 +1289,7 @@ export async function reconcile({ cwd = process.cwd(), baseline = null, dryRun =
   }
   return { voids, lines, scope: okBase ? 'after-baseline' : 'whole' };
 }
-async function verifyLine(ctx, e, gates, fetchOn) {
+async function verifyLine(ctx, e, gates, fetchOn, afterBaseline = false) {
   const ev = e.ev;
   if (!ev || typeof ev.event !== 'string') return { why: 'unparsable line' };
   // Nothing legitimate writes a void during a round: one after the baseline is never trusted (B2).
@@ -1230,7 +1319,7 @@ async function verifyLine(ctx, e, gates, fetchOn) {
       if (!ml || ml.id !== ev.id || ml.cls !== cls || ml.nonce !== nonce || !q || !String(q).startsWith(ml.q16)) return { why: 'the bot-authored message does not carry this snapshot' };
       // B1 + B2: the message shows the question whose sha is q, and unit / what are that question's.
       const question = questionOfQ(ctx.sd, q);
-      if (!showsQuestion(got.parents.get(refMid(ref)).text, question)) return { why: 'the bot-authored message does not show the question it hashes' };
+      if (!stillShowsQuestion(got.parents.get(refMid(ref)).text, question)) return { why: 'the bot-authored message does not show the question it hashes' };
       const f = questionFields(question);
       if (('unit' in ev && (ev.unit ?? null) !== f.unit) || ('what' in ev && (ev.what ?? null) !== f.what)) return { why: 'its unit / what is not the question\'s' };
     }
@@ -1238,7 +1327,12 @@ async function verifyLine(ctx, e, gates, fetchOn) {
   }
   if ((ev.event === 'held' || ev.event === 'answered') && String(ev.channel || '').startsWith('telegram:')) return { why: 'a Telegram answer cannot be re-read', telegram: true };
   if (!g || !g.nonce) return { why: 'no verified snapshot for this gate' };
-  if (ev.event === 'acted') return g.state === 'answered' && Number.isInteger(ev.round) ? null : { why: 'no verified answer to act on' };
+  // runner.mjs begin writes `acted` under its lock BEFORE the baseline is taken (and preflight
+  // only with no lock held): one after a usable baseline is never legitimate (S5, like a void).
+  if (ev.event === 'acted') {
+    if (afterBaseline) return { why: FORGED_ACTED };
+    return g.state === 'answered' && Number.isInteger(ev.round) ? null : { why: 'no verified answer to act on' };
+  }
   if (ev.event === 'expired') return g.state === 'open' && ctx.now() - (Date.parse(g.at) || ctx.now()) >= TTL_H * HOUR ? null : { why: 'not past its TTL' };
   if (ev.event !== 'held' && ev.event !== 'answered') return { why: `unknown event ${oneLine(ev.event, 20)}` };
   if (ev.event === 'held' ? g.state !== 'open' : !(g.state === 'open' || g.state === 'hold')) return { why: 'the gate was not in a state to take it' };
@@ -1257,6 +1351,7 @@ async function verifyLine(ctx, e, gates, fetchOn) {
   const a = answerFrom(reply, g);
   if (!a) return { why: 'the reply is not an answer' };
   if (ev.event === 'held' ? a.kind !== 'hold' : (a.kind === 'hold' || ev.answer !== answerWord(g.class, a.kind))) return { why: 'the reply says something else' };
+  if (ev.event === 'answered' && staleAfterHold(g, reply, a, got.replies)) return { why: 'an http yes signed at or before the hold' };
   return null;
 }
 
@@ -1383,6 +1478,9 @@ export async function main(argv = process.argv.slice(2)) {
     case 'open': { const r = await open({ class: o.class, what: o.what, does: o.does, yes: o.yes, no: o.no, type: o.type, unit: o.unit, link: o.link }, { cwd }); out({ contract_version: CONTRACT_VERSION, code: r.code, id: r.id, sent: r.sent, answerer: r.answerer, line: r.line }, r.line); return r.code; }
     case 'poll': { const r = await poll({ cwd }); out({ contract_version: CONTRACT_VERSION, code: r.code, recorded: r.recorded, errors: r.errors, line: r.line }, r.line); return r.code; }
     case 'expire': {
+      // S5 B3r: no option but --force is known here — an unknown one is refused, never skipped.
+      const extra = Object.keys(o).filter((k) => k !== '_' && k !== 'force');
+      if (extra.length) throw new GateError(1, `expire takes only --force <id> (unknown: --${extra.map((k) => oneLine(k, 20)).join(', --')})`);
       if (o.force) { if (o._.length) throw new GateError(1, 'usage: expire --force <id>'); say(expireForce(cwd, o.force)); return 0; }
       if (o._.length) throw new GateError(1, 'expire takes no arguments (the TTL pass); `expire --force <id>` withdraws one open gate');
       const r = await expire({ cwd }); say(r.line); return r.code;

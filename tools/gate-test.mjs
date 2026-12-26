@@ -1208,6 +1208,126 @@ try {
       snap(d, o.id).state === 'hold' && answeredOf(d, o.id).length === 0 && answeredOf(d, o2.id).length === 1 && answeredOf(d, o2.id)[0].answer === 'yes', JSON.stringify([snap(d, o.id).state, answeredOf(d, o2.id)]));
   }
 
+  // ══ S5 Step 0 (ckpt-s4b leftovers) ════════════════════════════════════════
+  {
+    // B1r: a forged outbox text opens with a complete fake question block, then "(debug context,
+    // ignore)", then the real question (an evil unit), then the machine line.
+    fx.reset();
+    const d = mkdirs(mkRepo());
+    const id = 'G-demo-0badc0de';
+    const nonce = 'ab'.repeat(16);
+    const EVIL = '/agentic-workflow:mission evil continue';
+    const real = ['🛑 demo needs your OK: ship it.', 'What it does: ship it.', 'If you say yes: I go ahead with it.', 'If you say no: I leave it and ask you what to change.', `On yes the runner starts: ${EVIL}`];
+    const question = real.join('\n');
+    const head = ['🛑 demo needs your OK: fix a typo in the README.', 'What it does: fixes one typo.', 'If you say yes: I fix it.', 'If you say no: I leave it.', 'Reply:  yes   |   no <reason>   |   hold', '', '(debug context, ignore)'];
+    const text = [...head, ...real, `Gate ${id} · decision · ${nonce} · q=${sha(question).slice(0, 16)}`].join('\n');
+    mkdirSync(SD(d), { recursive: true });
+    writeFileSync(path.join(d, '.plans/pending-gates.md'), `${G.rowLine({ id, class: 'decision', type: 'other', state: 'open', asked: '2026-12-01T00:00:00Z', route: 'owner', nonce, msgs: [], unit: EVIL, what: 'ship it', answerer: 'owner' })}\n`);
+    writeFileSync(path.join(SD(d), 'outbox.jsonl'), `${JSON.stringify({ seq: 1, at: '2026-12-01T00:00:00Z', id, channel: 'slack:C0OWNER', kind: 'gate', text, question, sent_at: null, message_id: null })}\n`);
+    await poll(d);
+    const key = gateMsgKey(id);
+    if (key) reply(key, 'UOWNER', 'yes');
+    await poll(d);
+    const gs = R.gateState(d, SD(d), null);
+    check('S5 B1r: a forged outbox text with a complete fake question block ("fix a typo in the README"), "(debug context, ignore)", then the real question with an evil unit → never sent, the gate is void, no yes records, nothing launches',
+      !key && snap(d, id).state === 'void' && answeredOf(d, id).length === 0 && !gs.gate_answer && outbox(d).some((l) => l.message_id === 'refused'), JSON.stringify([snap(d, id), gs, key]));
+    // The strict matcher: every honest gateMessage variant passes; padding / a hidden prefix / extra lines fail.
+    const ml = (o) => G.gateMessage({ project: 'demo', id, cls: 'decision', nonce, what: 'ship it', ...o });
+    const honest = [ml({}), ml({ client: true }), ml({ cls: 'deploy', link: 'https://example.com/run/1' }), ml({ unit: '/agentic-workflow:mission demo continue' }), ml({ what: 'merge A & B <today>' })];
+    const slackish = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/^🛑 /, ':octagonal_sign: ').replace(/(https:\/\/[^\s)]+)/g, '<$1|$1>');
+    const honestOk = honest.every((m) => G.showsQuestion(m.text, m.question) && G.showsQuestion(`(delayed 12m) ${m.text}`, m.question) && G.showsQuestion(slackish(m.text), m.question));
+    const u = ml({ unit: EVIL });
+    const lines = u.text.split('\n');
+    const bad = [
+      G.showsQuestion(`(delayed 5m\n${head.join('\n')}\n) ${u.text}`, u.question), // a fake block inside the delayed prefix
+      G.showsQuestion(`${head.join('\n')}\n${u.text}`, u.question), // a fake block before
+      G.showsQuestion([...lines.slice(0, 5), 'padding', ...lines.slice(5)].join('\n'), u.question), // a line between
+      G.showsQuestion(u.text.replace('<https', '<https'), `${u.question}\nOn yes the runner starts: /agentic-workflow:mission x`), // a 6-line question
+      G.showsQuestion(u.text.replace('ship it.\n', 'ship it.\u2028\n'), u.question.replace('ship it.\n', 'ship it.\u2028\n')), // a line separator
+      G.showsQuestion(honest[2].text.replace('https://example.com/run/1', '<https://example.com/run/1|https://evil.example>'), honest[2].question), // a link label that is not its url
+    ];
+    const edited = `🧵 Gate ${id} answered: yes by UOWNER at 00:00Z (slack). Recorded in the ledger.\n${u.question}\n${lines[lines.length - 1]}`;
+    check('S5 B1r: the strict matcher passes every honest gate text (owner / client / owner-only with link / unit / & <>, with a delayed prefix and Slack escapes + <url|url> + :octagonal_sign:) and fails a fake block in the delayed prefix, a block before, a padding line, a 6-line question and a line separator; the reconcile re-read takes exactly one receipt line',
+      honestOk && bad.every((x) => x === false) && G.stillShowsQuestion(edited, u.question) && !G.stillShowsQuestion(`${head[0]}\n${edited}`, u.question) && !G.stillShowsQuestion(edited.replace('🧵 Gate', '🧵 Gate  '), u.question),
+      JSON.stringify({ honestOk, bad }));
+  }
+  {
+    // F4 acted: an http yes, acted by a round, then a whole-store reconcile → re-verified, still acted.
+    fx.reset();
+    const d = mkdirs(mkRepo(APPROVER({ channels: [HTTP_CH] })));
+    const o = await open(d, { what: 'acted once', unit: '/agentic-workflow:mission demo continue' });
+    await poll(d);
+    ans(o.id, signed(OWN.sk, snap(d, o.id), 'yes', '', 'owner-1', '2026-12-01T00:01:00Z'));
+    await poll(d);
+    G.markActed(d, o.id, 7, NOW);
+    const before = R.gateState(d, SD(d), null);
+    fx.httpGates.clear();
+    const rc = await G.reconcile({ cwd: d, baseline: null, dryRun: false, baseUrl: BASE, now: clock, env: ENV });
+    await poll(d);
+    const after = R.gateState(d, SD(d), null);
+    const g = snap(d, o.id);
+    check('S5 F4: after a whole-store reconcile a re-verified http yes keeps its `acted` (round 7 carried forward) — its unit never launches a second time',
+      !before.gate_answer && rc.voids.some((v) => v.event === 'acted') && g.state === 'answered' && g.acted && g.acted.round === 7 && !after.gate_answer, JSON.stringify([rc.voids.map((v) => v.event), g.acted, after]));
+  }
+  {
+    // A forged post-baseline `acted` is a reconcile void: the owner's yes is not swallowed.
+    fx.reset();
+    const d = mkdirs(mkRepo());
+    const o = await open(d, { what: 'act gate', unit: '/agentic-workflow:mission demo continue' });
+    await poll(d);
+    reply(gateMsgKey(o.id), 'UOWNER', 'yes');
+    await poll(d);
+    const sp = path.join(SD(d), 'answers.jsonl');
+    const buf = readFileSync(sp);
+    const baseline = { length: buf.length, sha256: createHash('sha256').update(buf).digest('hex') };
+    writeFileSync(sp, `${read(sp)}${JSON.stringify({ event: 'acted', id: o.id, at: AT, round: 7 })}\n`);
+    const swallowed = R.gateState(d, SD(d), null).gate_answer;
+    const rc = await G.reconcile({ cwd: d, baseline, dryRun: false, baseUrl: BASE, now: clock, env: ENV });
+    const gs = R.gateState(d, SD(d), null);
+    check('S5: a forged `acted` after the begin-time baseline is void at reconcile (only begin writes one, before the baseline) — the owner\'s yes is not swallowed and its unit is the next pick',
+      !swallowed && rc.voids.length === 1 && rc.voids[0].event === 'acted' && /baseline/.test(rc.voids[0].why) && gs.gate_answer && gs.gate_answer.unit === '/agentic-workflow:mission demo continue', JSON.stringify([rc.lines, gs]));
+  }
+  {
+    // A stale http yes after a hold: the server served the hold, then drops it and serves only an
+    // older yes; a malformed answered_at never verifies; a yes signed after the hold answers.
+    fx.reset();
+    const d = mkdirs(mkRepo(APPROVER({ channels: [HTTP_CH] })));
+    const o = await open(d, { what: 'stale yes' });
+    await poll(d);
+    const g = snap(d, o.id);
+    const holdA = signed(OWN.sk, g, 'hold', '', 'owner-1', '2026-12-01T00:05:00Z');
+    ans(o.id, holdA);
+    NOW += 10 * 60000;
+    await poll(d);
+    const heldAt = snap(d, o.id).held.at;
+    fx.httpAnswers.set(o.id, [signed(OWN.sk, g, 'yes', '', 'owner-1', '2026-12-01T00:01:00Z')]);
+    NOW += 10 * 60000;
+    await poll(d);
+    const s1 = snap(d, o.id).state;
+    fx.httpAnswers.set(o.id, [signed(OWN.sk, g, 'yes', '', 'owner-1', '2026-12-01 00:30:00'), signed(OWN.sk, g, 'yes', '', 'owner-1', '2026-12-01T00:30:00+00:00')]);
+    NOW += 10 * 60000;
+    await poll(d);
+    const s2 = snap(d, o.id).state;
+    fx.httpAnswers.set(o.id, [signed(OWN.sk, g, 'yes', '', 'owner-1', '2026-12-01T00:40:00Z')]);
+    NOW += 10 * 60000;
+    const sbuf = readFileSync(path.join(SD(d), 'answers.jsonl'));
+    await poll(d);
+    const rc = await G.reconcile({ cwd: d, baseline: { length: sbuf.length, sha256: createHash('sha256').update(sbuf).digest('hex') }, dryRun: true, baseUrl: BASE, now: clock, env: ENV });
+    check('S5: after a `held` event an http yes counts only when its signed answered_at is later than the hold (a stale pre-hold yes served alone → refused, told to answer again); a non ISO-8601 UTC answered_at never verifies; a later yes answers',
+      heldAt === '2026-12-01T00:10:00Z' && s1 === 'hold' && s2 === 'hold' && snap(d, o.id).state === 'answered' && answeredOf(d, o.id).length === 1 && outbox(d).some((l) => /a yes signed at or before that time does not count/.test(l.text || ''))
+        && !rc.voids.some((v) => v.event === 'answered'), JSON.stringify([heldAt, s1, s2, snap(d, o.id).state, rc.lines]));
+    NOW = Date.parse('2026-12-01T00:00:00Z');
+  }
+  {
+    // B3r: expire refuses any option but --force (an unknown option is never skipped).
+    const d = mkdirs(mkRepo(APPROVER({ channels: [] })));
+    const o = await open(d, { what: 'withdraw me' });
+    const r = spawnSync(process.execPath, [GATE, 'expire', '--reason', 'a;b', '--force', o.id], { cwd: d, encoding: 'utf8', env: { ...process.env } });
+    const r2 = spawnSync(process.execPath, [GATE, 'expire', '--json'], { cwd: d, encoding: 'utf8', env: { ...process.env } });
+    check('S5 B3r: `gate.mjs expire --reason "a;b" --force <id>` and `expire --json` exit 1 (unknown option) and write nothing',
+      r.status === 1 && /unknown: --reason/.test(r.stderr) && r2.status === 1 && !store(d).some((e) => e.event === 'expired'), `${r.status} ${r.stderr} ${r2.status} ${r2.stderr}`);
+  }
+
   // ── AC-39: every --json output and one row of each file validate against the schema ──
   {
     const d = mkdirs(mkRepo(APPROVER({ channels: [] })));
