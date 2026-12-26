@@ -16,6 +16,20 @@ grades the protocol's own behavior the way a QA team would.
 
 ---
 
+## 2026-12-26 — continuous-operation: the workflow can now run around the clock and ask the owner for approval by message, shipped as version 1.70.0
+
+The continuous-operation mission is closed. PR #178 was merged on 2026-12-26 as commit f9dbbb6.
+
+What changed for the owner. Until now a mission only moved while someone sat at the keyboard. A new command, `/agentic-workflow:run`, backed by a runner tool (`tools/runner.mjs`), keeps a mission going without a person watching. When it reaches a step that needs the owner's approval, it stops and asks through Slack, Telegram or a web address (`tools/gate.mjs`). A guard checks that the answer really came from an approved person before the work continues. The runner also copes with the point where a long session has to shrink its own memory, and the project's automated checks gained a job that tests the model's behavior (a "fidelity" job).
+
+How the reviews went. 25 reviewer runs. Several checkpoints asked for changes, and each time the problem was fixed and checked again. One example is that the text shown to the approver was not tied to the question actually recorded. The final full review and a narrow re-check both approved on 2026-12-26.
+
+Cost. 15 work sessions against an estimate of 10. The plan said 8, and the owner raised it to 10. The extra five sessions went on those review fixes.
+
+Still open: ten follow-up items, OB-35 to OB-44. They cover a 24-hour live run, re-measuring the memory-shrink handling, a real client container, re-pinning the wrapper, a live Slack and Telegram round trip, dispatching the model job, odd cases at the gate, a live check after reinstall, syncing the workflow file, and cleaning up old work folders.
+
+---
+
 ## 2026-10-16 — configurable-attribution: each project chooses the line added to its commits and pull requests, shipped as version 1.62.0
 
 The configurable-attribution mission is closed. PR #149 was merged on 2026-10-15 as commit 423e2e8 with the automated checks passing.
