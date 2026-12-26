@@ -77,7 +77,9 @@
 // The sent gate's question (hashed into q) is its first four lines plus, with --unit, the line
 // `On yes the runner starts: <unit>`; the message ends with
 // `Gate <id> · <class> · <nonce> · q=<first 16 hex of sha256(question)>`. class, nonce, q, what
-// and unit enter the snapshot from that bot-authored message, never from the row.
+// and unit enter the snapshot from that bot-authored message, never from the row; the message
+// must show the question verbatim (Slack's &amp; &lt; &gt; undone), else the gate is void.
+// After a whole-store reconcile an http gate is re-posted by the next poll.
 //
 // Contract: every --json shape, the http wire shapes, the exit codes and the three grammars
 // are templates/gate-contract.schema.json, contract_version 1. A shape change needs a
@@ -242,10 +244,13 @@ export function project(entries) {
     if (ev.event === 'opened') {
       const msgs = Array.isArray(ev.msgs) ? ev.msgs.filter((m) => typeof m === 'string') : [];
       if (!g) {
-        g = { id: ev.id, at: ev.at, class: ev.class ?? null, type: ev.type ?? null, answerer: ev.answerer ?? null, nonce: ev.nonce ?? null, q: ev.q ?? null, msgs: [], unit: ev.unit ?? null, what: ev.what ?? null, route: ev.route ?? null, asked: ev.asked ?? null, state: 'open', n };
+        g = { id: ev.id, at: ev.at, class: ev.class ?? null, type: ev.type ?? null, answerer: ev.answerer ?? null, nonce: ev.nonce ?? null, q: ev.q ?? null, msgs: [], unit: ev.q != null ? ev.unit ?? null : null, what: ev.q != null ? ev.what ?? null : null, route: ev.route ?? null, asked: ev.asked ?? null, state: 'open', n };
         gates.set(ev.id, g);
       } else {
-        for (const k of ['class', 'nonce', 'q', 'type', 'answerer', 'unit', 'what']) if (g[k] == null && ev[k] != null) g[k] = ev[k];
+        // ckpt-s4b B2: unit / what / type / answerer come only from the event that binds q.
+        const binds = ev.q != null && (g.q == null || g.q === ev.q);
+        for (const k of ['class', 'nonce', 'q']) if (g[k] == null && ev[k] != null) g[k] = ev[k];
+        if (binds) for (const k of ['type', 'answerer', 'unit', 'what']) if (g[k] == null && ev[k] != null) g[k] = ev[k];
       }
       for (const m of msgs) { if (!usedMsgs.has(m)) usedMsgs.set(m, ev.id); if (usedMsgs.get(m) === ev.id && !g.msgs.includes(m)) g.msgs.push(m); }
       continue;
@@ -652,7 +657,22 @@ function rowDisagrees(row, f) {
 }
 export const machineOf = (g) => `Gate ${g.id} · ${g.class} · ${g.nonce} · q=${String(g.q || '').slice(0, 16)}`;
 // A receipt edit keeps the machine line LAST (ckpt-s4 advisory): boundOk re-reads it.
-const withMachine = (g, text) => (g && g.class && g.nonce && g.q ? `${text}\n${machineOf(g)}` : text);
+// A receipt edit also keeps the hashed question verbatim (B1: the reconcile re-read checks it).
+const withMachine = (g, text, question = null) => (g && g.class && g.nonce && g.q ? `${text}${question ? `\n${question}` : ''}\n${machineOf(g)}` : text);
+// Slack escapes &, < and > in stored text; a `(delayed …)` prefix may lead the first line.
+const shownText = (t) => String(t || '').replace(/^\(delayed [^)]*\) /, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+// ckpt-s4b B1: the text the owner sees must carry the hashed question verbatim, as whole lines.
+export function showsQuestion(text, question) {
+  if (typeof question !== 'string' || !question) return false;
+  const t = shownText(text);
+  return t.startsWith(`${question}\n`) || t.includes(`\n${question}\n`);
+}
+// The question whose full sha256 is the snapshot's q (the outbox line poll / open sent).
+function questionOfQ(sd, q) {
+  if (!q) return null;
+  const l = readOutbox(sd).find((x) => x.kind === 'gate' && typeof x.question === 'string' && sha(x.question) === q);
+  return l ? l.question : null;
+}
 
 function parseArgs(argv) {
   const o = { _: [] };
@@ -778,6 +798,11 @@ function snapshotSent(ctx, l, ref) {
     if (!g) voidGate(ctx, l.id, 'the sent message carries no matching machine line');
     return;
   }
+  if (!showsQuestion(l.text, l.question)) {
+    if (!g || g.class == null) voidGate(ctx, l.id, 'its message does not show the question it hashes');
+    else alertOnce(ctx.sd, `outbox line for ${l.id} disagrees`, `⚠️ ${ctx.cfg.project}: an outbox line for gate ${l.id} does not show its question — the message ${ref} answers nothing.`, ctx.now(), ctx.env);
+    return;
+  }
   const row = rowFor(ctx, l.id);
   const f = questionFields(l.question);
   if (!g || g.class == null) {
@@ -851,6 +876,7 @@ function judgeBinding(ctx, row, ref, parent) {
   const question = questionFromOutbox(ctx.sd, ref);
   const q = question == null ? null : sha(question);
   if (!q || !q.startsWith(ml.q16)) return { why: 'the question hash does not match what was sent' };
+  if (!showsQuestion(parent.text, question)) return { why: 'its message does not show the question it hashes' };
   return { ml, q, question };
 }
 // A gate message still carries its snapshot. An http answer binds by its signature over
@@ -902,10 +928,21 @@ const consumed = (g, r) => (g.held && g.held.reply_id === r.reply_id) || (g.answ
 // M6 (ckpt-s4 advisory): a Slack reaction carries no time. Within one poll, a `hold` or
 // `no` text from the same approver beats a ✅ — and a ✅ present when a hold was recorded
 // never counts afterwards (the held event lists it), so a later poll cannot flip it to yes.
-function supersededYes(g, reply, batch) {
-  if (!reply.untimed) return false;
+// The same rule for http (ckpt-s4b): its answers carry a SIGNED time, so a verified hold / no
+// from the same key signed at or after a yes, served in the same poll, beats that yes.
+function supersededYes(g, reply, batch, c = null) {
   const a = answerFrom(reply, g);
   if (!a || a.kind !== 'yes') return false;
+  if (reply.http && c) {
+    return batch.some((r) => {
+      if (r === reply || !r.http || r.mid !== reply.mid || r.ts < reply.ts) return false;
+      const k = answerFrom(r, g);
+      if (!k || (k.kind !== 'hold' && k.kind !== 'no')) return false;
+      const v = c.impl.verify(r, { g, c });
+      return !!v && v.user === reply.user;
+    });
+  }
+  if (!reply.untimed) return false;
   if (g.held && Array.isArray(g.held.superseded) && g.held.superseded.includes(reply.reply_id)) return true;
   const heldR = g.held ? batch.find((r) => r.reply_id === g.held.reply_id) : null;
   const heldTs = heldR ? heldR.ts : 0;
@@ -940,7 +977,7 @@ async function judge(ctx, g, reply, c, batch = []) {
     outboxOnce(ctx.sd, { id: g.id, channel: ch, kind: 'receipt', text: `I did not understand "${oneLine(reply.text, 60)}". Reply exactly: yes, no <reason>, or hold. (Gate ${g.id} is still open.)` }, t);
     return;
   }
-  if (supersededYes(g, reply, batch)) return;
+  if (supersededYes(g, reply, batch, c)) return;
   const sourceRef = sourceRefOf(c, reply, v);
   if (a.kind === 'hold') {
     if (g.state !== 'open') return;
@@ -958,7 +995,7 @@ async function judge(ctx, g, reply, c, batch = []) {
   const receipt = `🧵 Gate ${g.id} answered: ${said} by ${v.user} at ${utcMin(t)}Z (${c.kind}). Recorded in the ledger.`;
   // The first valid answer consumes the nonce; every channel the gate went out on gets the receipt.
   for (const gc of new Set([ch, ...g.msgs.map(refChannel)])) outboxOnce(ctx.sd, { id: g.id, channel: gc, kind: 'receipt', text: receipt }, t);
-  if (c.impl.edits !== false) try { await c.impl.receipt(c, reply.mid, withMachine(g, `${receipt}\n${g.what ? `(${oneLine(g.what)})` : ''}`.trim())); } catch (e) { ctx.errors.push(redact(e.message, ctx.env)); }
+  if (c.impl.edits !== false) try { await c.impl.receipt(c, reply.mid, withMachine(g, receipt, questionOfQ(ctx.sd, g.q))); } catch (e) { ctx.errors.push(redact(e.message, ctx.env)); }
   if (role === 'client') {
     for (const oc of ctx.chans.filter((x) => x.route === 'owner')) outboxAdd(ctx.sd, { id: g.id, channel: oc.name, kind: 'owner-copy', text: `🧵 ${ctx.cfg.project}: client answered ${ev.answer} to ${oneLine(g.what || g.class)} (${g.id}).` }, t);
   }
@@ -1013,7 +1050,7 @@ async function ttlPass(ctx) {
         outboxOnce(ctx.sd, { id: g.id, channel: ch, kind: 'receipt', text }, t);
         const c = ctx.chans.find((x) => x.name === ch);
         const ref = g.msgs.find((m) => refChannel(m) === ch);
-        if (c && ref && c.impl.edits !== false) { try { await c.impl.receipt(c, refMid(ref), withMachine(g, text)); } catch (e) { ctx.errors.push(redact(e.message, ctx.env)); } }
+        if (c && ref && c.impl.edits !== false) { try { await c.impl.receipt(c, refMid(ref), withMachine(g, text, questionOfQ(ctx.sd, g.q))); } catch (e) { ctx.errors.push(redact(e.message, ctx.env)); } }
       }
       continue;
     }
@@ -1130,11 +1167,11 @@ export async function reconcile({ cwd = process.cwd(), baseline = null, dryRun =
   for (const e of entries) {
     if (e.off < from) { accepted.push(e); continue; }
     const why = await verifyLine(ctx, e, project(accepted).gates, fetchOn);
-    if (why) voids.push({ n: e.n, id: e.ev && typeof e.ev.id === 'string' ? e.ev.id : null, event: e.ev && e.ev.event, why: why.why, telegram: !!why.telegram });
+    if (why) voids.push({ n: e.n, id: e.ev && typeof e.ev.id === 'string' ? e.ev.id : null, event: e.ev && e.ev.event, why: why.why, telegram: !!why.telegram, http: !!why.http });
     else accepted.push(e);
   }
   const lines = [`reconcile: ${okBase ? `lines after the begin-time baseline (${from} bytes)` : 'the WHOLE store (no usable baseline)'} — ${voids.length} line(s) ${dryRun ? 'would be' : 'are'} void`];
-  for (const v of voids) lines.push(`  void line ${v.n}: ${v.event || '?'} ${v.id || '-'} — ${v.why}${v.telegram ? ' (a Telegram answer can never be re-verified: the gate is asked again)' : ''}`);
+  for (const v of voids) lines.push(`  void line ${v.n}: ${v.event || '?'} ${v.id || '-'} — ${v.why}${v.telegram ? ' (a Telegram answer can never be re-verified: the gate is asked again)' : ''}${v.http ? ' (the next poll re-posts the gate to the http server and snapshots it again)' : ''}`);
   if (!dryRun && voids.length) {
     const t = now();
     for (const v of voids) appendEvent(sd, { event: 'void', id: v.id, at: utcSec(t), why: `reconcile: ${v.why}`, line: v.n });
@@ -1149,6 +1186,16 @@ export async function reconcile({ cwd = process.cwd(), baseline = null, dryRun =
       const g = gates.get(v.id);
       if (g && (g.state === 'open' || g.state === 'hold')) for (const ch of new Set(g.msgs.map(refChannel))) outboxAdd(sd, { id: g.id, channel: ch, kind: 'reminder', text: `⏰ ${cfg.project} asks again: ${oneLine(g.what || g.class)} (gate ${g.id}) — your earlier answer could not be re-verified. Reply yes, no <reason>, or hold.` }, t);
     }
+    // F4: an http snapshot voided here is re-queued — the next poll re-posts the gate and
+    // snapshots what it posted, so the gate is asked again instead of blocking until 72 h.
+    const ob = readOutbox(sd);
+    for (const id of new Set(voids.filter((x) => x.http && x.id).map((x) => x.id))) {
+      const g = gates.get(id);
+      if (!g || (g.state !== 'open' && g.state !== 'hold')) continue;
+      const last = new Map();
+      for (const l of ob) if (l.id === id && l.kind === 'gate' && String(l.channel || '').startsWith('http:') && typeof l.question === 'string') last.set(l.channel, l);
+      for (const l of last.values()) outboxAdd(sd, { id, channel: l.channel, kind: 'gate', text: l.text, question: l.question }, t);
+    }
     project2rows({ ...ctx, snapshot: false });
   }
   return { voids, lines, scope: okBase ? 'after-baseline' : 'whole' };
@@ -1161,16 +1208,19 @@ async function verifyLine(ctx, e, gates, fetchOn) {
   const g = gates.get(ev.id);
   const chanOf = (ref) => ctx.chans.find((c) => c.name === refChannel(String(ref)));
   if (ev.event === 'opened') {
-    if (ev.class == null && ev.nonce == null && ev.q == null) return null; // grants nothing
+    const carries = ev.unit != null || ev.what != null;
+    // ckpt-s4b B2: an unbound snapshot grants nothing — so it may carry no unit / what either.
+    if (ev.class == null && ev.nonce == null && ev.q == null) return carries ? { why: 'an unbound snapshot carrying a unit / what' } : null;
     const msgs = Array.isArray(ev.msgs) ? ev.msgs : [];
     if (!msgs.length && !g) return { why: 'a bound snapshot with no message' };
+    if (!msgs.length && carries) return { why: 'a unit / what with no message to check it against' };
     for (const ref of msgs) {
       const c = chanOf(ref);
       if (!c) return { why: `no configured channel for ${ref}` };
       if (c.kind === 'telegram') return { why: 'a Telegram message cannot be re-read', telegram: true };
       // poll never runs inside a round and an http snapshot is what poll posted: one after the
       // baseline cannot be re-read from a server that is never trusted to say what was asked.
-      if (c.kind === 'http') return { why: 'an http snapshot cannot be re-read (the server is not trusted)' };
+      if (c.kind === 'http') return { why: 'an http snapshot cannot be re-read (the server is not trusted)', http: true };
       const got = await fetchOn(c, refMid(ref));
       if (got.error) return { why: `channel: ${got.error}` };
       const ml = machineLine(got.parents.get(refMid(ref)) && got.parents.get(refMid(ref)).bot ? got.parents.get(refMid(ref)).text : '');
@@ -1178,6 +1228,11 @@ async function verifyLine(ctx, e, gates, fetchOn) {
       const nonce = ev.nonce ?? (g && g.nonce);
       const q = ev.q ?? (g && g.q);
       if (!ml || ml.id !== ev.id || ml.cls !== cls || ml.nonce !== nonce || !q || !String(q).startsWith(ml.q16)) return { why: 'the bot-authored message does not carry this snapshot' };
+      // B1 + B2: the message shows the question whose sha is q, and unit / what are that question's.
+      const question = questionOfQ(ctx.sd, q);
+      if (!showsQuestion(got.parents.get(refMid(ref)).text, question)) return { why: 'the bot-authored message does not show the question it hashes' };
+      const f = questionFields(question);
+      if (('unit' in ev && (ev.unit ?? null) !== f.unit) || ('what' in ev && (ev.what ?? null) !== f.what)) return { why: 'its unit / what is not the question\'s' };
     }
     return null;
   }

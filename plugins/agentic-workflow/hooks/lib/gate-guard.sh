@@ -9,7 +9,7 @@
 # `node -e "…gate.mjs…"` forms are caught; `publish-gate.mjs` never matches.
 #
 # Rules, in order:
-#   1. Always BLOCK: gate.mjs record|answer|approve|reconcile|expire --force,
+#   1. Always BLOCK: gate.mjs record|answer|approve|reconcile|expire … --force,
 #      runner.mjs resume, runner.mjs with a leading option (the verb comes first),
 #      gate.mjs inside inline code (import( / require( ),
 #      and a > / >> / tee / sed -i write onto pending-gates.md or decision-log.md.
@@ -51,7 +51,7 @@ C='\.claude/(gate-policy|runner)\.json'
 # 1. Always.
 has "$G$S(record|answer|approve|reconcile)$W" \
   && block "only the owner's reply on the channel answers a gate — there is no local answer path (gate.mjs record/answer/approve/reconcile are not for a model; reconcile is the owner's, via runner.mjs resume)."
-has "$G$S""expire$S--force" && block "closing a gate by hand (expire --force) is the owner's act at the shell."
+has "$G$S""expire$S([^|;&]*[[:space:]])?--force" && block "closing a gate by hand (expire --force) is the owner's act at the shell."
 has "$R$S-" && ! has "$R$S(--help|-h)$W" && block "runner.mjs takes its verb FIRST — a leading option is refused (it could carry a verb past this guard)."
 has "$R$S""resume$W" && block "runner.mjs resume is the owner's act at the shell (it reviews a state-tampered stop) — print it for the owner instead."
 has "$G" && has '(import|require)[[:space:]]*\(' && block "gate.mjs is a CLI here; inline code that imports it is not a gate path."

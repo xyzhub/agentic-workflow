@@ -2767,6 +2767,9 @@ const CLOSING_NONE_DUE = {
   const att = [gg('echo {} > .claude/runner.json'), gw('Write', '.claude/runner.json'), gw('Edit', '.claude/gate-policy.json')];
   check('S4b gate guard: attended write to .claude/runner.json (Bash or Write) and Edit of gate-policy.json → silent (/connect approver writes them with the owner present)', att.every(silent), att.map(why2).join(' | '));
   r = gg(`${GT} predict G-demo-0badc0de --answer yes --by shadow`, UN); check('S4b gate guard: unattended gate.mjs predict → silent (a shadow prediction cannot change an answer)', silent(r), why2(r));
+  const ef = [gg(`${GT} expire --json --force G-demo-0badc0de`), gg(`${GT} expire --x y --force G-demo-0badc0de`)];
+  check('S4b-fix B3 gate guard: gate.mjs expire --json --force <id> / expire --x y --force <id> (--force anywhere in the expire command) → BLOCKED, attended too; plain expire attended → silent',
+    ef.every(blocked) && silent(gg(`${GT} expire`)), ef.map(why2).join(' | '));
   r = gg(`${GT} approver --set '{"route":"owner"}'`, UN); check('S4b gate guard: unattended gate.mjs approver → BLOCKED (the owner\'s shell line)', blocked(r), why2(r));
   const rd = [gg('cat .claude/runner.json && jq .approver .claude/gate-policy.json', UN), gw('Write', 'docs/notes.md', UN)];
   check('S4b gate guard: unattended reads of the config files and a Write elsewhere → silent', rd.every(silent), rd.map(why2).join(' | '));
