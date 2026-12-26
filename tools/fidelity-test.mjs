@@ -176,7 +176,8 @@ try {
     const stub = path.join(TMP, 'claude-stub');
     writeFileSync(stub, '#!/bin/sh\ncase "$1" in --version) echo "2.1.358 (Claude Code)";; *) exit 0;; esac\n');
     chmodSync(stub, 0o755);
-    const env = { ...process.env, CLAUDE_BIN: stub, GH_TOKEN: 'x', PATH: binDir(['git', 'sh']) };
+    // jq: runner preflight refuses a round without it (A1, S4 — the hooks would pass silently).
+    const env = { ...process.env, CLAUDE_BIN: stub, GH_TOKEN: 'x', PATH: binDir(['git', 'sh', 'jq']) };
     for (const k of Object.keys(env)) if (k.startsWith('GIT_CONFIG_')) delete env[k];
     const b = spawnSync(process.execPath, [RUNNER, 'begin', '--json'], { cwd: r.dir, encoding: 'utf8', env });
     let out = {};

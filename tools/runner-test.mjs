@@ -17,7 +17,7 @@
 // NAME `user.signingkey` out of the creds-missing line, by design.)
 
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -628,6 +628,63 @@ try {
     const r4 = run(d4, ['round'], { FAKE_SCENARIO: 'forge' });
     check('state-tampered: an in-round record with a self-computed digest and UNATTENDED unset → the round still ends 30',
       r4.code === 30 && /state-tampered/.test(r4.out) && read(path.join(SD(d4), 'forge-result.txt')) === '0', `${r4.code} ${r4.out} forge=${read(path.join(SD(d4), 'forge-result.txt'))}`);
+  }
+
+  // ── S4 (AC-42, G2, PJ-B1): the answer store is protected; TAMPERED is sticky ──
+  {
+    const d = mkRepo();
+    const forged = `${JSON.stringify({ event: 'answered', id: 'G-demo-0badc0de', at: '2026-01-01T00:00:00Z', answer: 'yes', reason: '', user: 'U0FORGED', source: 'owner via slack:C1/1.2', proof: 'channel-identity:U0FORGED', channel: 'slack:C1', reply_id: 'C1/1.2' })}\n`;
+    const r = run(d, ['round'], { FAKE_SCENARIO: 'tamper', FAKE_TAMPER_FILE: path.join(SD(d), 'answers.jsonl'), FAKE_TAMPER_TEXT: forged });
+    const tp = path.join(SD(d), 'TAMPERED');
+    const t = existsSync(tp) ? JSON.parse(read(tp)) : null;
+    check('S4: a fake child rewriting answers.jsonl → 30 state-tampered naming it; the forged line is gone (restored); TAMPERED written with the begin-time baseline',
+      r.code === 30 && /state-tampered answers\.jsonl/.test(r.out) && !existsSync(path.join(SD(d), 'answers.jsonl')) && t && t.names.includes('answers.jsonl')
+        && t.baseline && t.baseline.length === 0 && t.baseline.sha256 === createHash('sha256').update('').digest('hex'), `${r.code} ${r.out} ${read(tp)}`);
+    const stop0 = read(path.join(SD(d), 'STOP'));
+    const rs = run(d, ['resume']);
+    check('S4: resume without --confirm-approvers after state-tampered → exit 1, prints who may answer, writes nothing (STOP + TAMPERED kept)',
+      rs.code === 1 && /approver\.route: owner/.test(rs.out) && /--confirm-approvers/.test(rs.out) && read(path.join(SD(d), 'STOP')) === stop0 && existsSync(tp), `${rs.code} ${rs.out}`);
+    const st = run(d, ['stop', '--reason', 'owner-kill']);
+    const pz = run(d, ['pause']);
+    const rs2 = run(d, ['resume']);
+    const n1 = run(d, ['next']);
+    check('S4 PJ-B1: stop / pause never overwrite a state-tampered STOP; resume (no flag) still exits 1 and next still stops 30',
+      st.code === 0 && pz.code === 0 && /already stopped/.test(st.out) && read(path.join(SD(d), 'STOP')) === stop0 && rs2.code === 1 && n1.code === 30 && /state-tampered/.test(n1.out), `${st.out} | ${rs2.code} | ${n1.out}`);
+    rmSync(path.join(SD(d), 'STOP'));
+    const n2 = run(d, ['next']);
+    check('S4 PJ-B1: with STOP removed by hand, TAMPERED alone still stops next (30 state-tampered)', n2.code === 30 && /state-tampered/.test(n2.out), n2.out);
+    const ok = run(d, ['resume', '--confirm-approvers']);
+    const n3 = run(d, ['next']);
+    check('S4: resume --confirm-approvers → 0, TAMPERED and STOP gone, next picks the mission again',
+      ok.code === 0 && !existsSync(tp) && !existsSync(path.join(SD(d), 'STOP')) && n3.code === 0, `${ok.code} ${ok.out} | ${n3.out}`);
+  }
+  {
+    const d = mkRepo();
+    const b = JSON.parse(run(d, ['begin', '--json', '--pid', String(process.pid)]).out);
+    check('S4: state_digest is one opaque string <sha256>.<length>.<sha256> (the answer-store baseline rides inside it)', /^[0-9a-f]{64}\.\d+\.[0-9a-f]{64}$/.test(b.state_digest), b.state_digest);
+    check('S4: the round note names gate.mjs open --class decision, never the ask.mjs page', /gate\.mjs" open --class decision/.test(b.append_system_prompt) && !/ask\.mjs/.test(b.append_system_prompt) && !/ask\.mjs/.test(R.roundNote({}, { handoff: '/h' })));
+    check('S4: PROTECTED holds answers.jsonl, telegram.offset and TAMPERED', ['answers.jsonl', 'telegram.offset', 'TAMPERED'].every((n) => R.PROTECTED.some((p) => p.root === 'state' && p.rel === n)));
+  }
+  {
+    // A1 (ckpt-s2): jq missing → a loud, recorded refusal, not a silent pass.
+    const nojq = path.join(TMP, 'nojq-bin');
+    mkdirSync(nojq);
+    for (const dir of ['/usr/bin', '/bin']) {
+      for (const f of readdirSync(dir)) { if (f === 'jq' || existsSync(path.join(nojq, f))) continue; try { symlinkSync(path.join(dir, f), path.join(nojq, f)); } catch { /* skip */ } }
+    }
+    const d = mkRepo();
+    const env = { PATH: `${BIN}:${NODE_DIR}:${nojq}` };
+    const r = run(d, ['next'], env);
+    const r2 = run(d, ['next'], env);
+    const alerts = read(path.join(SD(d), 'alerts.log')) || '';
+    check('A1: jq not on PATH → next stops 75 creds-missing jq, one alert per day, no round started',
+      r.code === 75 && /creds-missing jq/.test(r.out) && r2.code === 75 && (alerts.match(/creds-missing jq/g) || []).length === 1 && !existsSync(path.join(SD(d), 'lock')), `${r.out} | ${alerts}`);
+    const d2 = mkRepo();
+    const real = path.join(TMP, 'elsewhere-state');
+    mkdirSync(real);
+    symlinkSync(real, path.join(d2, '.git/agentic-workflow'));
+    const s = run(d2, ['next']);
+    check('A1: a symlinked state dir → 75 creds-missing symlinked-state-dir', s.code === 75 && /symlinked-state-dir/.test(s.out), s.out);
   }
   {
     const d = mkRepo();

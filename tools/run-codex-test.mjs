@@ -271,7 +271,9 @@ function rulesGroup() {
     && /~\/\.codex\/config\.toml/.test(text));
   ok('header warns that --ignore-rules switches the file off', /--ignore-rules/.test(text));
 
-  const FAMILIES = ['git push', 'git commit', 'git tag', 'gh pr create', 'gh pr merge', 'git -C'];
+  const FAMILIES = ['git push', 'git commit', 'git tag', 'gh pr create', 'gh pr merge', 'git -C',
+    // S4 (AC-21): the gate guard's mirror — unconditional (a prefix rule cannot read the round lock).
+    'gate.mjs record', 'gate.mjs answer', 'gate.mjs reconcile', 'gate.mjs poll', 'gate.mjs expire', 'runner.mjs resume', 'runner.mjs record', 'tee pending-gates.md'];
   const covered = new Set(rules.flatMap((r) => r.covers));
   ok('every guarded command family has a rule', FAMILIES.every((f) => covered.has(f)),
     FAMILIES.filter((f) => !covered.has(f)).join(', '));

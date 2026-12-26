@@ -618,8 +618,9 @@ release (S5).
      (ask.mjs stays the `ccp run` surface). `docs/WORKFLOW.md` is NOT
      re-synced in this mission (post-merge row).
      **Amended 2026-11-13 (G4, advisory):** the gate note lands in
-     `roundNote` (`ask: 'gate'`, the runner's default; `'page'` keeps the
-     ask.mjs note for `ccp run`) — never in `roundPrompt`, which is the slash
+     `roundNote` (unconditionally — S4 removed the `ask` option: `ccp run`
+     is off the runner since 2026-12-12 and keeps the ask.mjs note in
+     `headless.mjs`, so `'page'` had no caller) — never in `roundPrompt`, which is the slash
      command alone. From an unattended session `/connect approver` writes
      nothing: it prints an owner-run shell line (`gate.mjs approver --set
      …`), the `resume` pattern.

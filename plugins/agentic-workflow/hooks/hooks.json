@@ -92,6 +92,17 @@
         ]
       },
       {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "F=\"${CLAUDE_PLUGIN_ROOT}/hooks/lib/gate-guard.sh\"; INPUT=$(cat); RC=99; if [ -n \"${CLAUDE_PLUGIN_ROOT}\" ] && [ -r \"$F\" ]; then printf '%s' \"$INPUT\" | bash \"$F\"; RC=$?; fi; case \"$RC\" in 0|2) exit \"$RC\";; esac; case \"$INPUT\" in *gate.mjs*|*runner.mjs*|*pending-gates.md*|*decision-log.md*) echo \"❌ BLOCKED: the gate guard is unavailable (exit $RC — hooks/lib/gate-guard.sh missing, unreadable or crashed) — gate and runner commands are refused (fail closed).\" >&2; exit 2;; esac; exit 0",
+            "description": "gate guard (AC-21, PreToolUse/Bash): no model turn answers, records or polls a gate — only an allow-listed sender's channel reply, read by gate.mjs poll inside the runner, moves one. Matched in the command TEXT (sh -c, env X=… node …, node -e forms caught; publish-gate.mjs never matches). Always BLOCKS gate.mjs record|answer|approve|reconcile|expire --force, runner.mjs resume, gate.mjs inside inline code, and >/>>/tee/sed -i onto pending-gates.md or decision-log.md; when unattended (hl_unattended: AGENTIC_WORKFLOW_UNATTENDED=1 OR a live round lock, tested before anything else — no AGENTIC_WORKFLOW_CHILD exit) also gate.mjs poll|expire and every runner.mjs verb except status, stop and pause. Silent otherwise. The wrapper passes only exit 0/2; a missing/unreadable script, unset CLAUDE_PLUGIN_ROOT or any other exit BLOCKS a gate-, runner- or projection-shaped command (others pass). Mirrored unconditionally in templates/codex.rules. Body: hooks/lib/gate-guard.sh",
+            "timeout": 5
+          }
+        ]
+      },
+      {
         "matcher": "Read",
         "hooks": [
           {

@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# gate guard (AC-21, PreToolUse/Bash) — no model turn answers, records or polls a gate.
+#
+# Gates are answered ONLY by an allow-listed sender's reply on the channel, read
+# by `gate.mjs poll` inside the runner process (tools/gate.mjs). This hook keeps
+# a model's Bash away from every other path. It matches the command TEXT (quotes
+# and backslashes stripped), so `sh -c '…'`, `env X=… node …` and
+# `node -e "…gate.mjs…"` forms are caught; `publish-gate.mjs` never matches.
+#
+# Rules, in order:
+#   1. Always BLOCK: gate.mjs record|answer|approve|reconcile|expire --force,
+#      runner.mjs resume, gate.mjs inside inline code (import( / require( ),
+#      and a > / >> / tee / sed -i write onto pending-gates.md or decision-log.md.
+#   2. Unattended — hl_unattended (handoff-lib.sh): AGENTIC_WORKFLOW_UNATTENDED=1
+#      OR a live round lock for the cwd. Tested FIRST and never skipped: this hook
+#      has no AGENTIC_WORKFLOW_CHILD exit (G3). Also BLOCK gate.mjs poll|expire,
+#      runner.mjs inside inline code, and every runner.mjs verb except status,
+#      stop and pause (the /run parent needs those while a round is live) —
+#      named, so reading the file (grep, sed -n, git diff) stays open.
+#   3. Anything else → exit 0, silent.
+# No jq → the raw event JSON is matched (fails toward blocking). The library
+# missing → treated as unattended (fail closed). The hooks.json wrapper passes
+# only exit 0/2; a missing or crashing script BLOCKS a gate-shaped command.
+# Threat model: accident and a confused round, not a same-user adversary — the
+# answer store is protected by the runner's digest (AC-42), not by this hook.
+#
+# stdin: the hook event JSON. cwd: the project dir.
+# externals: cat git grep sed tr jq kill date dirname
+
+INPUT=$(cat)
+if ! CMD=$(printf '%s' "$INPUT" | jq -r '.tool_input.command // ""' 2>/dev/null); then CMD=$INPUT; fi
+[ -n "$CMD" ] || exit 0
+T=$(printf '%s' "$CMD" | tr '\n' ' ' | sed "s/[\\\\\"']//g")
+
+block() { echo "❌ BLOCKED: $1" >&2; exit 2; }
+has() { printf '%s' "$T" | grep -Eq -- "$1"; }
+W='([^A-Za-z0-9_-]|$)'
+G='(^|[^A-Za-z0-9_.-])gate\.mjs'
+R='(^|[^A-Za-z0-9_.-])runner\.mjs'
+S='[[:space:]]+'
+F='(pending-gates|decision-log)\.md'
+
+# 1. Always.
+has "$G$S(record|answer|approve|reconcile)$W" \
+  && block "only the owner's reply on the channel answers a gate — there is no local answer path (gate.mjs record/answer/approve/reconcile are not for a model; reconcile is the owner's, via runner.mjs resume)."
+has "$G$S""expire$S--force" && block "closing a gate by hand (expire --force) is the owner's act at the shell."
+has "$R$S""resume$W" && block "runner.mjs resume is the owner's act at the shell (it reviews a state-tampered stop) — print it for the owner instead."
+has "$G" && has '(import|require)[[:space:]]*\(' && block "gate.mjs is a CLI here; inline code that imports it is not a gate path."
+has ">[[:space:]]*[^[:space:]|;&]*$F" && block "pending-gates.md and decision-log.md are projections of the answer store — gate.mjs poll rewrites them; open a gate with gate.mjs open."
+has "(^|[^A-Za-z0-9_-])tee([[:space:]]+-[A-Za-z-]+)*[^|;&]*$F" && block "pending-gates.md and decision-log.md are written only by gate.mjs (tee onto them answers nothing)."
+has "(^|[^A-Za-z0-9_-])sed[[:space:]]([^|;&]*[[:space:]])?(-[A-Za-z]*i[A-Za-z]*|--in-place)[^|;&]*$F" \
+  && block "pending-gates.md and decision-log.md are written only by gate.mjs (sed -i onto them answers nothing)."
+
+# 2. Unattended (the variable OR a live round lock) — before anything else could exit.
+UN=1
+LIB="$(dirname "$0")/handoff-lib.sh"
+if [ -r "$LIB" ] && . "$LIB" 2>/dev/null && type hl_unattended >/dev/null 2>&1; then hl_unattended || UN=0; fi
+if [ "$UN" = 1 ]; then
+  has "$G$S(poll|expire)$W" && block "a round never polls or expires gates — the runner does, between rounds (unattended: the variable or a live round lock)."
+  has "$R" && has '(import|require)[[:space:]]*\(' && block "a round never runs the runner, inline or not."
+  # Every verb but status / stop / pause, named (a read of the file — grep, sed -n, git diff — stays open).
+  has "$R$S(next|round|begin|classify|record|wait|resume)$W" \
+    && block "a round never runs the runner — only runner.mjs status, stop and pause stay open while a round is live."
+
+fi
+exit 0

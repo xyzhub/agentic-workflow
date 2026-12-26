@@ -8,8 +8,11 @@
 //       `auth: external`) → per-project credentials (commit signing + a GitHub
 //       token) → daily cap → ledger tick/mission/overrun budget (the
 //       mission-budget.sh arithmetic) → crash / no-progress / idle backoff →
-//       gate poll (tools/gate.mjs, when present) → unit pick. Prints ONE line:
-//       `unit: <prompt>` or `stop: <code> <reason>`; exits that code (0 = unit).
+//       gate poll (tools/gate.mjs poll, whenever no round holds the lock) → unit
+//       pick (a recorded gate answer's unit first; an open gate → 20). jq missing
+//       or a symlinked state dir → 75 creds-missing (the hooks would pass silently).
+//       Prints ONE line: `unit: <prompt>` or `stop: <code> <reason>`; exits that
+//       code (0 = unit).
 //   node runner.mjs round [--unit "<prompt>"]
 //       begin → spawn one `claude -p` child (its own process group) → classify →
 //       record. Refuses `auth: external` (exit 1): the runner's own child always
@@ -31,7 +34,8 @@
 //       adds to the child env (a null value: delete it; it also deletes
 //       CLAUDECODE, CLAUDE_CODE_ENTRYPOINT, AGENTIC_WORKFLOW_CHILD and both
 //       Anthropic key variables). Keep `state_digest` in memory: it is never
-//       written to disk.
+//       written to disk (`<sha256>.<length>.<sha256>`: the protected set, then the
+//       answer store's begin-time length + hash — one opaque string).
 //   node runner.mjs classify --round <n> --events <file> [--exit <code>] [--stderr <file>] [--advisor-off rejected] [--json]
 //       Pure — no lock, no spawn: maps a finished turn to the exit contract.
 //       Prints {contract_version, round, code, outcome, reason, tokens, session_id,
@@ -46,14 +50,21 @@
 //       split path the UTC day is also forfeited), then the `round:` line,
 //       daily.json, backoff.json; releases the lock; exits the round's code.
 //       A missing lock or one that is not this round's is state-tampered too,
-//       so a repeated record (the lock already released) ends 30 + STOP.
+//       so a repeated record (the lock already released) ends 30 + STOP. Every
+//       state-tampered stop also writes <state>/TAMPERED (sticky: next / begin
+//       stop 30 and stop / pause leave STOP alone until resume --confirm-approvers).
 //   node runner.mjs wait [--max <s>]      block, zero model turns, until the next
 //                                         round is due (0) or STOP appears (40)
 //   node runner.mjs stop [--reason <r>]   write STOP (reason + UTC)
 //   node runner.mjs pause                 write STOP with reason `human`
-//   node runner.mjs resume                remove STOP + reset the backoff (a human
+//   node runner.mjs resume [--confirm-approvers]
+//                                         remove STOP + reset the backoff (a human
 //                                         act at the shell; refuses while a round
-//                                         holds the lock)
+//                                         holds the lock). After state-tampered it is
+//                                         a dry run (who may answer + the answer-store
+//                                         lines the reconcile would void; exit 1);
+//                                         --confirm-approvers runs the reconcile,
+//                                         removes TAMPERED and STOP, exits 0
 //   node runner.mjs status [--json]       lock holder, last 5 `round:` lines,
 //                                         today's tokens vs cap, pending gates, stop
 //
@@ -67,10 +78,11 @@
 // State: $(git rev-parse --git-common-dir)/agentic-workflow/runner/ (0700,
 // never tracked): lock, STOP, rounds.log, rounds/<n>.begin.json,
 // rounds/<n>.events.jsonl + .stderr.log (0600, raw — never printed),
-// daily.json { "<UTC date>": tokens }, backoff.json { codes, at }, alerts.log.
+// daily.json { "<UTC date>": tokens }, backoff.json { codes, at }, alerts.log,
+// answers.jsonl / outbox.jsonl / telegram.offset (tools/gate.mjs), TAMPERED.
 // Config: <project>/.claude/runner.json (templates/runner-config.json).
 // Integrity (AC-42): PROTECTED is hashed at begin and re-hashed before record;
-// owner-side writes to it (resume here; gate.mjs poll, /connect approver
+// owner-side writes to it (resume here, gate.mjs poll; /connect approver
 // later) refuse while roundHeld(cwd). begin and record refuse when
 // AGENTIC_WORKFLOW_UNATTENDED=1 is in their own environment.
 // Everything printed or logged passes through tools/redact.mjs.
@@ -79,14 +91,14 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   appendFileSync, chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync,
-  realpathSync, renameSync, rmSync, statSync, writeFileSync, accessSync, constants as FS,
+  lstatSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, accessSync, constants as FS,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { redact } from './redact.mjs';
 import { FORBIDDEN, parseStream, advisorOffOf, ADVISOR_CAP_DEFAULT } from './run-claude.mjs';
-import { HEADLESS_ASK_NOTE } from './ask.mjs';
+import { poll as gatePoll, gateView, gateRows, markActed, reconcile } from './gate.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 export const PLUGIN_ROOT = path.resolve(path.dirname(SELF), '..');
@@ -98,12 +110,15 @@ export const OUTCOMES = ['done', 'budget-stop', 'overrun-stop', 'gate-pending', 
 export const AUTH_RE = /401|Login expired|not logged in|please run \/login|invalid api key|authentication/i;
 const MODES = new Set(['auto', 'acceptEdits', 'default', 'plan', 'dontAsk']);
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-// The protected set (AC-42). S4 / S4b append { root: 'state', rel: 'answers.jsonl' } etc.
+// The protected set (AC-42). S4b appends .claude/gate-policy.json.
 export const PROTECTED = [
   { root: 'project', rel: '.claude/runner.json' },
   { root: 'state', rel: 'daily.json' },
   { root: 'state', rel: 'backoff.json' },
   { root: 'state', rel: 'rounds.log' },
+  { root: 'state', rel: 'answers.jsonl' },
+  { root: 'state', rel: 'telegram.offset' },
+  { root: 'state', rel: 'TAMPERED' },
 ];
 
 class UsageError extends Error {}
@@ -118,6 +133,7 @@ export function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--json') o.json = true;
+    else if (a === '--confirm-approvers') o.confirmApprovers = true;
     else if (a.startsWith('--')) {
       const k = a.slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
       if (i + 1 >= argv.length || argv[i + 1].startsWith('--')) throw new UsageError(`${a} needs a value`);
@@ -283,12 +299,14 @@ export function budgetVerdict(f) {
   return { overrun, tick, mission, stop };
 }
 
-// Open gates in .plans/pending-gates.md — a stand-in S4 replaces with gate.mjs.
-export function openGates(cwd) {
-  try {
-    return readFileSync(path.join(cwd, '.plans/pending-gates.md'), 'utf8').split('\n')
-      .filter((l) => /^- \[ \]/.test(l) || /^\|.*\|[ \t]*(open|pending)[ \t]*\|/i.test(l)).length;
-  } catch { return 0; }
+// Gates (tools/gate.mjs): `20` and the unit pick read ONLY the answer store
+// (a row the store has not seen yet blocks — fail closed); classify's ledger
+// probe counts pending-gates.md rows (a new row = the round opened a gate).
+export function gateState(cwd, sd, ledger) {
+  const v = gateView(cwd, sd);
+  const a = v.answered[0] || null;
+  const unit = a ? (a.unit || (ledger ? `/agentic-workflow:mission ${ledger.name} continue` : null)) : null;
+  return { pending_gates: v.blocking.length, gate_answer: a && unit ? { id: a.id, unit } : null };
 }
 
 // ── counters ───────────────────────────────────────────────────────────────
@@ -452,15 +470,17 @@ export function childArgv(prompt, cfg, note = null, advisor = null) {
 export const SOURCES_RULE = (handoff) => `Rebuild your context ONLY from \`docs/product/\`, the \`.plans/\` ledgers and \`.plans/OBLIGATIONS.md\`, and the handoff at \`${handoff}\` — never a transcript, a compaction summary or a memory folder. Before you end, write what the next round needs into those files. Docs vs code: a mismatch is never resolved silently — report it as a \`## Deviations\` line; intent (a locked decision, an AC, a rule) → the doc wins, fix the code or open a decision gate before the decision changes; a description of current behaviour (a path, a threshold, how a hook/tool works) → the code wins, update the doc.`;
 export const GH_RULE = 'Run `gh` as `GH_TOKEN="$(git identity token)" gh …` when the `git identity` tool exists, else with the `GH_TOKEN` already in the environment.';
 
+// How a round asks the owner: a gate (tools/gate.mjs open), answered only by
+// the owner's channel reply. ask.mjs's answer page is ccp run's surface
+// (headless.mjs) and never the runner's (owner 2026-12-12: ccp stays off it).
+export const GATE_NOTE = `AskUserQuestion is unavailable (headless claude -p, unattended). To ask the owner a decision, run: node "${GATE_TOOL}" open --class decision --what "<one line>" [--does "<what it does>"] [--yes "<what you do on yes>"] [--no "<what you do on no>"] [--unit "/agentic-workflow:<command> <args>"] — record the printed gate id in the ledger and END the round; the runner waits for the owner's reply on the channel and the next round acts on it. Classes merge, deploy, spend, publish, kill and scope are owner-fired: their yes is an acknowledgement only — never do the action yourself. Never answer, poll or edit a gate yourself, and never guess an owner decision.`;
+
 // The child's turn is the slash command ALONE (it expands only when it opens
 // the prompt — probe 2026-11-13: after a preamble the model had to reach it
 // through the Skill tool); the rules travel as --append-system-prompt, the
 // headless.mjs claudeArgs shape.
-// ask: 'page' appends HEADLESS_ASK_NOTE (ccp run's answer page) — today the
-// only value and the default; S4 adds 'gate'.
-export function roundNote(cfg, { handoff = handoffPath(process.cwd()), ask = 'page' } = {}) {
-  if (ask !== 'page') throw new UsageError(`ask must be 'page', got ${ask}`);
-  return [SOURCES_RULE(handoff), GH_RULE, HEADLESS_ASK_NOTE].join('\n\n');
+export function roundNote(cfg, { handoff = handoffPath(process.cwd()) } = {}) {
+  return [SOURCES_RULE(handoff), GH_RULE, GATE_NOTE].join('\n\n');
 }
 export function roundPrompt(unit) {
   return String(unit);
@@ -500,9 +520,10 @@ export function pickUnit(s) {
   if (s.budget && s.budget.stop) return stop(30, s.budget.stop);
   if (s.backoff && s.backoff.stop) return stop(30, s.backoff.stop);
   if (s.backoff && s.backoff.due_in_s > 0) return stop(10, `idle next round due in ${s.backoff.due_in_s}s`);
+  // A recorded owner answer first: its unit acts on it (begin writes `acted`).
+  if (s.gate_answer) return { code: 0, unit: s.gate_answer.unit, reason: null, gate: s.gate_answer.id };
   if (s.pending_gates > 0) return stop(20, `gate-pending ${s.pending_gates} open gate(s)`);
   if (s.unit_override) return { code: 0, unit: s.unit_override, reason: null };
-  if (s.gate_answer) return { code: 0, unit: s.gate_answer.unit, reason: null };
   if (s.ledger) return { code: 0, unit: `/agentic-workflow:mission ${s.ledger.name} continue`, reason: null };
   if (s.venture === 'below-v6') return { code: 0, unit: '/agentic-workflow:autopilot continue', reason: null };
   if (s.venture === 'v6' && s.operate && s.operate.count < s.operate.per_day && !s.operate.last_empty) {
@@ -511,10 +532,36 @@ export function pickUnit(s) {
   return stop(10, 'idle nothing to run');
 }
 
-async function pollGates(cwd) {
-  if (!existsSync(GATE_TOOL)) return null; // S4 adds gate.mjs; a no-op until then
-  const m = await import(pathToFileURL(GATE_TOOL).href);
-  return typeof m.poll === 'function' ? m.poll({ cwd }) : null;
+// gate.mjs poll: refuses by itself (40) while a round holds the lock. A
+// transport or config failure never breaks next / wait: one alert per day.
+async function pollGates(cwd, now = Date.now()) {
+  try { return await gatePoll({ cwd }); } catch (e) {
+    const sd = stateDir(cwd);
+    if (!alertedToday(sd, 'gate-poll-failed', now)) alert(sd, `⚠️ gate-poll-failed: ${e.message} — gates stay as the answer store says; next retries every tick.`, now);
+    return null;
+  }
+}
+
+// A1 (ckpt-s2): without jq the hooks cannot read their input and exit 0
+// silently, and a symlinked state dir makes the handoff gate fail open — a
+// round must not start on either. Reported as creds-missing (exit 75).
+export function hookPrereqs(cwd, env = process.env) {
+  const out = [];
+  if (!onPath('jq', env)) out.push('jq');
+  const r = git(cwd, ['rev-parse', '--git-common-dir']);
+  if (r.status === 0 && r.stdout.trim()) {
+    const base = path.join(path.resolve(cwd, r.stdout.trim()), 'agentic-workflow');
+    for (const p of [base, path.join(base, 'runner'), path.join(base, 'state')]) {
+      try { if (lstatSync(p).isSymbolicLink()) { out.push('symlinked-state-dir'); break; } } catch { /* absent */ }
+    }
+  }
+  return out;
+}
+const tamperedFile = (sd) => path.join(sd, 'TAMPERED');
+function readTampered(sd) {
+  const t = (() => { try { return readFileSync(tamperedFile(sd), 'utf8'); } catch { return null; } })();
+  if (t == null) return null;
+  try { const o = JSON.parse(t); return o && typeof o === 'object' ? o : { names: [], baseline: null }; } catch { return { names: [], baseline: null }; }
 }
 
 // probe=false (wait): no login / credentials spawn — those run in next.
@@ -522,6 +569,10 @@ function gather(cwd, cfg, { mode, unit, now, probe }) {
   const sd = stateDir(cwd);
   const l = readLock(sd);
   const s = { lock: l && !lockStale(l, now) ? l : null, stop: readStop(sd) };
+  // TAMPERED is sticky: it stops the runner even after STOP was overwritten or removed.
+  const tp = readTampered(sd);
+  s.tampered = !!tp;
+  if (tp && !(s.stop && /^state-tampered/.test(s.stop.reason))) s.stop = { reason: `state-tampered-${(tp.names || []).join(',') || 'TAMPERED'}`, at: tp.at || '' };
   const rel = activeLedger(cwd);
   const lt = rel ? readFileSync(path.join(cwd, rel), 'utf8') : '';
   const fields = rel ? ledgerBudget(lt) : null;
@@ -530,12 +581,11 @@ function gather(cwd, cfg, { mode, unit, now, probe }) {
   const due = bo.at ? Math.max(0, Math.ceil((Date.parse(bo.at) + b.delay_s * 1000 - now) / 1000)) : 0;
   Object.assign(s, {
     login: !probe || s.lock || s.stop || mode === 'external' ? null : loginPresent(cwd, cfg),
-    creds: !probe || s.lock || s.stop ? [] : credsMissing(cwd),
+    creds: !probe || s.lock || s.stop ? [] : [...credsMissing(cwd), ...hookPrereqs(cwd)],
     daily: { total: dailyTotal({ daily: readJson(path.join(sd, 'daily.json'), {}) }, now), cap: cfg.budgets.daily_tokens },
     budget: fields ? budgetVerdict(fields) : null,
     backoff: { stop: b.stop, due_in_s: due },
-    pending_gates: openGates(cwd),
-    gate_answer: null,
+    ...gateState(cwd, sd, rel ? ledgerProbe(cwd, rel) : null),
     unit_override: unit,
     ledger: rel ? ledgerProbe(cwd, rel) : null,
     venture: cfg.stage || null,
@@ -548,10 +598,14 @@ export async function preflight(cwd, cfg, { auth = null, unit = null, now = Date
   const mode = auth || cfg.auth;
   if (!['login', 'external'].includes(mode)) throw new UsageError(`--auth must be login or external, got ${mode}`);
   const { s, sd, rel, fields, due } = gather(cwd, cfg, { mode, unit, now, probe: true });
-  // Gate hook point: a no-op until S4 ships gate.mjs (and fills s.gate_answer).
-  if (pickUnit(s).code === 0) await pollGates(cwd);
+  // The gate hook point: poll whenever no round holds the lock and the store is
+  // not under review (an open gate's answer is fetched here), then re-read it.
+  if (!s.lock && !s.tampered) { await pollGates(cwd, now); Object.assign(s, gateState(cwd, sd, s.ledger)); }
   const p = pickUnit(s);
   if (p.code === 75 && s.login === false) alertAuth(sd, cfg, now);
+  if (p.code === 75 && s.creds.includes('jq') && !alertedToday(sd, 'creds-missing jq', now)) {
+    alert(sd, `🛑 ${cfg.project} cannot run unattended: creds-missing jq — without jq the handoff and gate hooks cannot read their input and pass silently. Install jq on this machine; the runner retries every 15 min.`, now);
+  }
   // A preflight 75 (login / credentials) sets the 15-min retry so wait does not spin.
   if (p.code === 75) {
     const bp = path.join(sd, 'backoff.json');
@@ -559,12 +613,15 @@ export async function preflight(cwd, cfg, { auth = null, unit = null, now = Date
     write0600(bp, `${JSON.stringify({ codes: [...(bo.codes || []), 75].slice(-20), at: new Date(now).toISOString() })}\n`);
   }
   const line = p.code === 0 ? `unit: ${p.unit}` : `stop: ${p.code} ${p.reason}`;
-  return {
+  const out = {
     contract_version: CONTRACT_VERSION, line, code: p.code, unit: p.unit, reason: p.reason,
     ledger: rel, auth: mode, today_tokens: s.daily.total, daily_cap: s.daily.cap,
     budget: fields, stop: s.stop, lock: s.lock ? lockView(s.lock) : null,
     pending_gates: s.pending_gates, due_in_s: due,
   };
+  // The answered gate behind the unit (begin writes its `acted`); not part of the JSON contract.
+  Object.defineProperty(out, 'gate', { value: p.gate || null, enumerable: false });
+  return out;
 }
 const lockView = (l) => ({ pid: l.pid, start: l.start, round: l.round, holder: l.holder, lease_until: l.lease_until });
 
@@ -597,7 +654,7 @@ function reclaimStale(cwd, sd, cfg, now) {
   } finally { closeSync(fd); rmSync(mutex, { force: true }); }
 }
 
-export async function begin(cwd, cfg, { holder = null, lease = null, pid = process.ppid, unit = null, auth = null, ask = 'page', now = Date.now() } = {}) {
+export async function begin(cwd, cfg, { holder = null, lease = null, pid = process.ppid, unit = null, auth = null, now = Date.now() } = {}) {
   refuseUnattended('begin');
   if ((holder == null) !== (lease == null)) throw new UsageError('--holder and --lease go together (a holder lock must expire)');
   const leaseS = lease == null ? null : Number(lease);
@@ -621,18 +678,26 @@ export async function begin(cwd, cfg, { holder = null, lease = null, pid = proce
   }
   rmSync(tmp, { force: true });
   const u = unit || pf.unit;
+  // The owning unit of a recorded answer runs now: `acted` lands in the store
+  // under this round's lock, BEFORE the snapshot below.
+  if (pf.gate && u === pf.unit) markActed(cwd, pf.gate, n, now, sd);
   const ledger = ledgerProbe(cwd, activeLedger(cwd));
   const cv = spawnSync(bin(), ['--version'], { encoding: 'utf8', timeout: 15000, env: childEnv(process.env, cfg) });
   const cliVersion = cv.status === 0 ? (cv.stdout.trim().split(/\s+/)[0] || '?') : '?';
   const pre = snapshotProtected(cwd, sd);
   const advisor = (cfg.advisor && cfg.advisor.model) || null;
-  const rec = { round: n, unit: u, start_ms: now, ledger, gates: openGates(cwd), cli_version: cliVersion, handoff: handoffPath(cwd), advisor, hints: hintsOf(pre.held) };
+  const rec = { round: n, unit: u, start_ms: now, ledger, gates: gateRows(cwd), cli_version: cliVersion, handoff: handoffPath(cwd), advisor, hints: hintsOf(pre.held) };
   write0600(path.join(sd, 'rounds', `${n}.begin.json`), `${JSON.stringify(rec, null, 2)}\n`);
   const snap = snapshotProtected(cwd, sd, n); // begin.json + lock included; the digest stays in memory
+  // The answer store's begin-time length + hash ride inside the digest (PJ-B2):
+  // after a tamper, the reconcile scope comes from here, never from the store.
+  const store = snap.held.find((h) => h.name === 'answers.jsonl');
+  const sbuf = store && store.buf ? store.buf : Buffer.alloc(0);
   const out = {
-    contract_version: CONTRACT_VERSION, round: n, unit: u, prompt: roundPrompt(u), append_system_prompt: roundNote(cfg, { handoff: rec.handoff, ask }),
+    contract_version: CONTRACT_VERSION, round: n, unit: u, prompt: roundPrompt(u), append_system_prompt: roundNote(cfg, { handoff: rec.handoff }),
     model: cfg.model || null, advisor,
-    env: childEnvAdditions(cfg, advisor), events_path: path.join(sd, 'rounds', `${n}.events.jsonl`), state_digest: snap.digest,
+    env: childEnvAdditions(cfg, advisor), events_path: path.join(sd, 'rounds', `${n}.events.jsonl`),
+    state_digest: `${snap.digest}.${sbuf.length}.${createHash('sha256').update(sbuf).digest('hex')}`,
   };
   return { out, held: snap.held };
 }
@@ -683,7 +748,7 @@ export function classify(cwd, { round, eventsPath, exitCode = null, stderrPath =
   // The two budget subtypes and any other failure (run-claude.mjs:428 precedent).
   if (r.subtype === 'error_max_budget_usd' || r.subtype === 'error_max_turns') return out(30, 'budget-stop', r.subtype);
   if (r.subtype !== 'success') return out(1, 'crashed', `result ${r.subtype || 'without a subtype'}`);
-  if (openGates(cwd) > (b.gates || 0)) return out(20, 'gate-pending', 'the round opened a gate');
+  if (gateRows(cwd) > (b.gates || 0)) return out(20, 'gate-pending', 'the round opened a gate');
   const after = b.ledger ? ledgerProbe(cwd, b.ledger.path) : null;
   if (b.ledger && after && after.next_up === b.ledger.next_up && after.sessions === b.ledger.sessions) {
     return out(22, 'no-progress', 'ledger Next up and Sessions used unchanged');
@@ -771,11 +836,14 @@ export function record(cwd, { round, classified, digest, held = null, inProcess 
   const cfg = readConfig(cwd);
   // Re-hash FIRST — before every early exit and before any write.
   const snap = snapshotProtected(cwd, sd, n);
+  // `<full>.<length>.<sha256>` (begin); a bare hash = no baseline (reconcile the whole store).
+  const [full, bl, bs] = String(digest).split('.');
+  const baseline = /^\d+$/.test(bl || '') && /^[0-9a-f]{64}$/.test(bs || '') ? { length: Number(bl), sha256: bs } : null;
   // Split path: a lock that is gone or not this round's is tampering even
   // when a self-computed digest matches (PJ-B3).
   const lk = readLock(sd);
   const lockBad = !inProcess && (!lk || lk.round !== n);
-  if (snap.digest !== digest || lockBad) {
+  if (snap.digest !== full || lockBad) {
     let changed;
     let forfeit = false;
     if (held) {
@@ -800,8 +868,11 @@ export function record(cwd, { round, classified, digest, held = null, inProcess 
       forfeit = true;
     }
     const what = changed.length ? [...new Set(changed)].join(',') : 'a-protected-file';
+    // Sticky (PJ-B1), written AFTER the restore above (which removes files absent
+    // at begin): the baseline is the caller's, never the store's.
+    write0600(tamperedFile(sd), `${JSON.stringify({ round: n, at: utcSec(now), names: [...new Set(changed)], baseline })}\n`);
     writeStop(sd, `state-tampered ${what}`, now);
-    alert(sd, `🛑 ${cfg.project} stopped: round #${n} changed ${what} (state-tampered). Nothing was recorded as progress; the runner stays stopped until \`runner.mjs resume\`.${forfeit ? ' The counters on disk are not trustworthy: today is forfeited (daily total set to the cap) until 00:00 UTC.' : ''}`, now);
+    alert(sd, `🛑 ${cfg.project} stopped: round #${n} changed ${what} (state-tampered). Nothing was recorded as progress; the runner stays stopped until \`runner.mjs resume --confirm-approvers\` (plain resume shows who may answer and what it would void).${forfeit ? ' The counters on disk are not trustworthy: today is forfeited (daily total set to the cap) until 00:00 UTC.' : ''}`, now);
     releaseLock(sd, n);
     return { contract_version: CONTRACT_VERSION, round: n, code: 30, outcome: 'state-tampered', line: `stop: 30 state-tampered ${what}`, today_tokens: dailyTotal({ daily: readJson(path.join(sd, 'daily.json'), {}) }, now), stop: `state-tampered ${what}` };
   }
@@ -844,7 +915,7 @@ export function record(cwd, { round, classified, digest, held = null, inProcess 
 const GATE_POLL_MS = 1000;
 export async function roundOnce(cwd, cfg, deps = {}) {
   if ((deps.auth || cfg.auth) === 'external') throw new UsageError('round refuses auth: external — the runner\'s own child uses the container login; drive begin/classify/record instead');
-  const b = await begin(cwd, cfg, { unit: deps.unit || null, ask: deps.ask || 'page', pid: process.pid, now: (deps.now || Date.now)() });
+  const b = await begin(cwd, cfg, { unit: deps.unit || null, pid: process.pid, now: (deps.now || Date.now)() });
   if (b.stop) return { code: b.stop.code, line: b.stop.line };
   const { out, held } = b;
   const rec0 = readJson(path.join(stateDir(cwd), 'rounds', `${out.round}.begin.json`), { start_ms: 0 });
@@ -907,7 +978,7 @@ export async function roundOnce(cwd, cfg, deps = {}) {
 export async function wait(cwd, cfg, { maxS = Infinity, tickS = 60, sleep = (s) => new Promise((r) => setTimeout(r, s * 1000)), now = Date.now } = {}) {
   const t0 = now();
   for (;;) {
-    await pollGates(cwd);
+    await pollGates(cwd, now());
     const { s } = gather(cwd, cfg, { mode: cfg.auth, unit: null, now: now(), probe: false });
     const p = pickUnit(s);
     if (p.code === 0) return { code: 0, line: 'wait: due' };
@@ -929,7 +1000,7 @@ export function status(cwd, cfg, { now = Date.now() } = {}) {
     today_tokens: dailyTotal({ daily: readJson(path.join(sd, 'daily.json'), {}) }, now),
     daily_cap: cfg.budgets.daily_tokens,
     stop: readStop(sd),
-    pending_gates: openGates(cwd),
+    pending_gates: gateView(cwd, sd).blocking.length,
   };
 }
 
@@ -951,21 +1022,58 @@ export function helpText() {
   return lines.slice(1, lines.findIndex((l) => l.startsWith('import '))).map((l) => l.replace(/^\/\/ ?/, '')).join('\n').trimEnd();
 }
 
-function brake(o, cwd, sd) {
+const tamperedStop = (sd) => { const st = readStop(sd); return existsSync(tamperedFile(sd)) || !!(st && /^state-tampered/.test(st.reason)); };
+
+// resume (G2): after ANY state-tampered stop nothing on disk is trusted — a
+// forged answers.jsonl line or an approver id written into runner.json would
+// otherwise survive. Without the flag: print who may answer and what the
+// reconcile would void, write nothing, exit 1. With --confirm-approvers: void
+// every answer-store line after the begin-time baseline that the channel does
+// not confirm, then remove TAMPERED and STOP. gateDeps (the transport base URL)
+// reaches here only from a harness that imports this module.
+export async function resume(cwd, { confirm = false, gateDeps = {} } = {}) {
+  const sd = stateDir(cwd);
+  const l = roundHeld(cwd);
+  if (l) return { code: 40, lines: [`stop: 40 busy round #${l.round} holds the lock — resume after it records`] };
+  const clear = () => { rmSync(path.join(sd, 'STOP'), { force: true }); write0600(path.join(sd, 'backoff.json'), `${JSON.stringify({ codes: [], at: null })}\n`); };
+  if (!tamperedStop(sd)) { clear(); return { code: 0, lines: ['✅ — STOP removed and the backoff reset; the next `runner.mjs next` may start a round.'] }; }
+  const t = readTampered(sd) || { names: [], baseline: null };
+  const lines = [`🛑 stopped state-tampered${t.round ? ` by round #${t.round}` : ''}${t.at ? ` at ${t.at}` : ''} (${(t.names || []).join(',') || 'unnamed'}). Who may answer, as runner.json says now:`];
+  let cfgOk = true;
+  try {
+    const a = readConfig(cwd).approver || {};
+    const chans = Array.isArray(a.channels) ? a.channels : [];
+    lines.push(`  approver.route: ${a.route || 'owner'}`,
+      `  channels: ${chans.length ? chans.map((c) => `${c && c.kind}(route ${c && c.route})`).join(', ') : 'none'}`,
+      `  owner_ids: ${(a.owner_ids || []).join(', ') || 'none'}`, `  client_ids: ${(a.client_ids || []).join(', ') || 'none'}`,
+      `  client_may: ${(a.client_may || []).join(', ') || 'none'}`);
+  } catch (e) { cfgOk = false; lines.push(`  runner.json is unreadable (${e.message}) — fix it, then resume again`); }
+  const rc = await reconcile({ cwd, baseline: t.baseline || null, dryRun: !confirm, ...gateDeps });
+  lines.push(...rc.lines);
+  if (!confirm || !cfgOk) {
+    lines.push('Nothing was written; STOP and TAMPERED stay. If these approvers are right, run `runner.mjs resume --confirm-approvers`.');
+    return { code: 1, lines };
+  }
+  rmSync(tamperedFile(sd), { force: true });
+  clear();
+  lines.push('✅ — reconciled; TAMPERED and STOP removed and the backoff reset; the next `runner.mjs next` may start a round.');
+  return { code: 0, lines };
+}
+
+async function brake(o, cwd, sd) {
   switch (o._[0]) {
     case 'stop': case 'pause': {
+      // A state-tampered stop is never overwritten (PJ-B1): only resume --confirm-approvers clears it.
+      if (tamperedStop(sd)) { say('🛑 — the runner is already stopped (state-tampered); STOP is left as it is. `runner.mjs resume` reviews it.'); return 0; }
       const reason = o._[0] === 'pause' ? 'human' : (o.reason || 'stopped');
       writeStop(sd, reason);
       say(`🛑 — STOP written (${reason}); no new round starts until \`runner.mjs resume\`.`);
       return 0;
     }
     case 'resume': {
-      const l = roundHeld(cwd);
-      if (l) { say(`stop: 40 busy round #${l.round} holds the lock — resume after it records`); return 40; }
-      rmSync(path.join(sd, 'STOP'), { force: true });
-      write0600(path.join(sd, 'backoff.json'), `${JSON.stringify({ codes: [], at: null })}\n`);
-      say('✅ — STOP removed and the backoff reset; the next `runner.mjs next` may start a round.');
-      return 0;
+      const r = await resume(cwd, { confirm: !!o.confirmApprovers });
+      for (const l of r.lines) say(l);
+      return r.code;
     }
   }
   return 1;
@@ -977,7 +1085,7 @@ export async function main(argv = process.argv.slice(2)) {
   const cwd = path.resolve(o.cwd || process.cwd());
   const sd = stateDir(cwd);
   // The owner's brakes work even when .claude/runner.json is unreadable.
-  if (['stop', 'pause', 'resume'].includes(o._[0])) return brake(o, cwd, sd);
+  if (['stop', 'pause', 'resume'].includes(o._[0])) return await brake(o, cwd, sd);
   const cfg = readConfig(cwd);
   switch (o._[0]) {
     case 'next': { const p = await preflight(cwd, cfg, { auth: o.auth || null }); emit(o, p, p.line); return p.code; }

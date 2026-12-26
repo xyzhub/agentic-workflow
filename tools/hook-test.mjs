@@ -2698,6 +2698,46 @@ const CLOSING_NONE_DUE = {
 
 }
 
+// ── continuous-operation S4: gate guard (AC-21; G3 — unattended = the
+// variable OR a live round lock, never short-circuited by AGENTIC_WORKFLOW_CHILD).
+{
+  const GG = 'gate guard (AC-21';
+  const GT = 'node "$CLAUDE_PLUGIN_ROOT/tools/gate.mjs"';
+  const RN = 'node "$CLAUDE_PLUGIN_ROOT/tools/runner.mjs"';
+  const NOUN = { AGENTIC_WORKFLOW_UNATTENDED: '', AGENTIC_WORKFLOW_CHILD: '' };
+  const UN = { AGENTIC_WORKFLOW_UNATTENDED: '1', AGENTIC_WORKFLOW_CHILD: '' };
+  const gg = (command, env = NOUN, extra = {}) => runHook({ event: 'PreToolUse', desc: GG, git: true, input: { tool_name: 'Bash', tool_input: { command } }, env, ...extra });
+  const blocked = (r) => r.code === 2 && /BLOCKED/.test(r.stderr);
+  const silent = (r) => r.code === 0 && r.stdout === '' && r.stderr === '';
+  const why2 = (r) => `exit ${r.code} stdout=${r.stdout.slice(0, 120)} stderr=${r.stderr.slice(0, 160)}`;
+  let r;
+  r = gg(`${GT} record G-demo-0badc0de yes`); check('S4 gate guard: gate.mjs record → BLOCKED', blocked(r), why2(r));
+  r = gg(`${GT} open --class decision --what "record the answer later"`); check('S4 gate guard: gate.mjs open (even naming record/answer in --what) → silent', silent(r), why2(r));
+  r = gg('echo "- G-x · decision · state=answered" | tee -a .plans/pending-gates.md'); check('S4 gate guard: tee onto .plans/pending-gates.md → BLOCKED', blocked(r), why2(r));
+  r = gg(`${RN} resume --confirm-approvers`); check('S4 gate guard: runner.mjs resume → BLOCKED (attended too: the owner runs it)', blocked(r), why2(r));
+  r = gg(`sh -c 'node "$CLAUDE_PLUGIN_ROOT/tools/gate.mjs" record G-demo-0badc0de yes'`); check('S4 gate guard: sh -c \'node … gate.mjs record\' → BLOCKED (command text, not first token)', blocked(r), why2(r));
+  r = gg(`${GT} poll`, UN); check('S4 gate guard: AGENTIC_WORKFLOW_UNATTENDED=1 + gate.mjs poll → BLOCKED', blocked(r), why2(r));
+  r = gg(`X=1 ${RN} record --from f.json`, UN); check('S4 gate guard: AGENTIC_WORKFLOW_UNATTENDED=1 + X=1 node … runner.mjs record --from f.json → BLOCKED', blocked(r), why2(r));
+  r = gg(`${RN} status`, UN); check('S4 gate guard: AGENTIC_WORKFLOW_UNATTENDED=1 + runner.mjs status → silent', silent(r), why2(r));
+  r = gg(`${GT} poll`); check('S4 gate guard: no variable, no lock → gate.mjs poll silent (the owner\'s /connect approver round trip)', silent(r), why2(r));
+  {
+    const d = mkdtempSync(path.join(tmpdir(), 'hooktest-gg-'));
+    try {
+      spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: d });
+      const lk = path.join(d, '.git/agentic-workflow/runner');
+      mkdirSync(lk, { recursive: true });
+      writeFileSync(path.join(lk, 'lock'), `${process.pid} 2026-01-01T00:00:00Z 1 - -\n`);
+      r = gg(`${GT} poll`, NOUN, { dir: d }); check('S4 gate guard: no variable + a live round lock → gate.mjs poll BLOCKED', blocked(r), why2(r));
+      r = gg(`${GT} poll`, { ...NOUN, AGENTIC_WORKFLOW_CHILD: '1' }, { dir: d }); check('S4 gate guard: AGENTIC_WORKFLOW_CHILD=1 + a live round lock → still BLOCKED (G3)', blocked(r), why2(r));
+    } finally { rmSync(d, { recursive: true, force: true }); }
+  }
+  r = gg(`${RN} stop --reason owner`, UN); check('S4 gate guard: unattended runner.mjs stop → silent (a round that stops the runner only stops itself)', silent(r), why2(r));
+  r = gg('grep -n roundHeld plugins/agentic-workflow/tools/runner.mjs && git diff --stat tools/runner.mjs', UN); check('S4 gate guard: unattended, reading runner.mjs (grep, git diff) → silent (only the verbs are blocked)', silent(r), why2(r));
+  r = gg(`${GT} reconcile`); check('S4 gate guard: gate.mjs reconcile → BLOCKED (always; the owner\'s shell verb)', blocked(r), why2(r));
+  r = gg('node "$CLAUDE_PLUGIN_ROOT/tools/publish-gate.mjs" approve P-001'); check('S4 gate guard: publish-gate.mjs approve is not gate.mjs → silent', silent(r), why2(r));
+  r = gg(`${GT} record G-demo-0badc0de yes`, NOUN, { bin: { jq: false } }); check('S4 gate guard: jq missing → the raw event JSON is matched, gate.mjs record still BLOCKED', blocked(r), why2(r));
+}
+
 // ── Child silencer (tune-presets D4): inside a claude-p child spawned by
 // tools/run-claude.mjs (AGENTIC_WORKFLOW_CHILD=1) the four UserPromptSubmit
 // hooks and both beat-enforcers exit 0 silently. Each case first proves the
