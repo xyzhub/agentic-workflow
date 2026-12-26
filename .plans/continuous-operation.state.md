@@ -17,8 +17,8 @@ session rebuilds from._
 
 Status: active
 
-Estimate: 8 sessions
-Sessions used: 10
+Estimate: 10 sessions
+Sessions used: 11
 Reviewer runs: 20
 
 _The budget lines above are read by the mission-budget hook every turn.
@@ -130,6 +130,7 @@ S1; OQ-10 before S1b; the rest of OQ-8 and OQ-9 before S4._
 
 ## Deviations
 
+- 2026-12-26 owner (AskUserQuestion, overrun scope decision after ckpt-s4 REQUEST CHANGES): **"Raise estimate to 10"** — Estimate 8 → 10 (overrun stop 12 → 15); plan unchanged: S4-fix (session 11; B1, B2, M5, H2 as a brief amendment: gate unit only on `yes`, else mission-continue) → narrow ckpt-s4 re-check → S4b (12) → S5 (13), leaving room for one corrective.
 - 2026-11-13 planner: plan revised twice in the two plan files — goldfish G1–G6 + advisories + the ckpt-s1 S3 carry-in (a6432f1), then the narrow plan-judge's PJ-B1..B6 + advisories (master plan `## Revision 2026-11-13 (plan-judge)`): alert delivery, `expire --force` and the §5 block moved S4 → S4b; no AC added, `Estimate:` untouched.
 - 2026-11-12 owner: an `--advisor` launch must also pass `--model` explicitly (S1b step 2 amended); main merged at bf90c06, lint green — the merge clause dropped from `Next up:`.
 - 2026-11-12 orchestrator advisor pre-probe (Claude Code 2.1.322 on the Mac): `claude -p --model sonnet --advisor fable --max-turns 1 --output-format stream-json --verbose "Reply with the single word ok."` → exit 0, result success, no launch error; the advisor was not consulted on that trivial prompt, so attachment is not yet observed — S1b's probe still owes a consult on a real task. Also: after merging main (bf90c06) `node tools/lint.mjs` is green.
@@ -237,4 +238,4 @@ S1; OQ-10 before S1b; the rest of OQ-8 and OQ-9 before S4._
 
 - 2026-10-27 planned: trio authored from `docs/product/decisions/2026-10-27-continuous-operation-brief.md` (L1–L5 + the Source-of-truth and Docs-vs-code principles; L3 as refined: per-client subscription, NO account check, no API key) + memos D1-A/D2/D3-B/D4-C/D5-A/D6-A/D7-B as far as L1 allows + the EGM borrows + counsel; mode `phases`, Estimate 6 (owner lock; checkpoints inside sessions), build branch `feat/continuous-operation`, version 1.70.0; OQ-1..5 to the owner before S0; S1 gated on OB-32 fired (S0).
 
-Next up: ckpt-s4 running (Fable, a74ccfa..e0e61a3, spawned 2026-12-26) → S4b (session 11; F2 before contract freeze) → S5 (session 12; + ckpt-s2 run.md advisories 1/3/4, ckpt-s3 advisories 1/2/4/6). Overrun stop at 12 — no room for a corrective.
+Next up: S4-fix running (session 11; B1 leading-flag refusal, B2 forged void, M5 UNIT_RE, H2 unit only on yes) → narrow ckpt-s4 re-check → S4b (12; F2 + ckpt-s4 advisories M3/M6/receipt-edit/verb-list) → S5 (13; + ckpt-s2 run.md advisories 1/3/4, ckpt-s3 advisories 1/2/4/6). Estimate 10, overrun stop 15.
